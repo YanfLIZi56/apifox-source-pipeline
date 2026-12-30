@@ -1,0 +1,40 @@
+{
+  "name": "注册 → 下单 → 查单（动态凭证）",
+  "description": "演示多步场景与动态变量：注册后提取访问令牌，后续业务接口按 auth-analysis 在 Header 携带 Authorization: Bearer {{shop_token}}",
+  "priority": 1,
+  "tags": ["fixture", "scenario"],
+  "variables": [],
+  "steps": [
+    {
+      "id": "register",
+      "name": "注册并提取访问令牌",
+      "operation": "POST /auth/register",
+      "request": { "body": { "phone": "13800138000", "password": "Passw0rd!", "captcha": "123456" } },
+      "extract": [{ "variable": "shop_token", "subject": "responseJson", "expression": "$.data.access_token", "scope": "globals" }],
+      "assertions": [
+        { "subject": "httpCode", "comparison": "equal", "value": "200" },
+        { "subject": "responseJson", "path": "$.data.access_token", "comparison": "exists" }
+      ]
+    },
+    {
+      "id": "create-order",
+      "name": "创建订单（Authorization: Bearer {{shop_token}}）",
+      "operation": "POST /orders",
+      "auth": { "scheme": "shop-jwt" },
+      "request": {
+        "headers": { "Authorization": "Bearer {{shop_token}}" },
+        "body": { "productId": 1001, "quantity": 2, "address": { "province": "广东省", "city": "汕头市", "detail": "某街道 1 号" } }
+      },
+      "extract": [{ "variable": "order_id", "subject": "responseJson", "expression": "$.data.id", "scope": "local" }],
+      "assertions": [{ "subject": "responseJson", "path": "$.code", "comparison": "equal", "value": "0" }]
+    },
+    {
+      "id": "get-order",
+      "name": "查询订单",
+      "operation": "GET /orders/{id}",
+      "auth": { "scheme": "shop-jwt" },
+      "request": { "path": { "id": "{{order_id}}" }, "headers": { "Authorization": "Bearer {{shop_token}}" } },
+      "assertions": [{ "subject": "responseJson", "path": "$.data.id", "comparison": "exists" }]
+    }
+  ]
+}

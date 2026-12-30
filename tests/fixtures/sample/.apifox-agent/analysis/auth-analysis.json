@@ -1,0 +1,38 @@
+{
+  "generatedAt": "2026-01-01T00:00:00Z",
+  "schemes": [
+    {
+      "id": "shop-jwt",
+      "name": "商城用户 JWT",
+      "issuedBy": ["POST /auth/register"],
+      "issue": {
+        "body": [{ "path": "$.data.access_token", "variable": "shop_token", "scope": "globals" }],
+        "cookies": [],
+        "headers": []
+      },
+      "guard": {
+        "impl": "AuthInterceptor + WebMvcConfigurer",
+        "protects": ["/orders/**"],
+        "public": ["/auth/**"],
+        "credential": { "in": "header", "name": "Authorization", "prefix": "Bearer " },
+        "identity": "JWT payload userId",
+        "evidence": ["src/main/java/com/example/auth/AuthInterceptor.java:21", "src/main/java/com/example/config/WebConfig.java:15"]
+      },
+      "failureShape": { "httpStatus": 200, "businessCodePath": "$.code", "unauthorizedValues": [401], "message": "未登录" },
+      "confidence": "high",
+      "evidence": ["src/main/java/com/example/auth/AuthInterceptor.java:21-38", "src/main/java/com/example/auth/AuthController.java:18"]
+    }
+  ],
+  "probe": {
+    "performed": true,
+    "at": "2026-01-01T00:00:00Z",
+    "environment": "local-stub",
+    "loginEndpoint": "POST /auth/register",
+    "observed": {
+      "httpStatus": 200,
+      "bodyTokenPaths": ["$.data.access_token"],
+      "setCookieNames": [],
+      "businessProbe": { "endpoint": "POST /orders", "passed": true }
+    }
+  }
+}

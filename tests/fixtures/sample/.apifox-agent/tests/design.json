@@ -1,0 +1,57 @@
+{
+  "generatedAt": "2026-01-01T00:00:00Z",
+  "variables": [
+    { "name": "shop_token", "value": "fixture-token", "note": "由注册探测或环境变量提供" }
+  ],
+  "skipped": [
+    { "operation": "GET /orders/stream", "reason": "SSE 流式响应，不做普通 JSON 断言" }
+  ],
+  "testCases": [
+    {
+      "id": "register-ok",
+      "name": "注册成功返回 token",
+      "operation": "POST /auth/register",
+      "category": "positive",
+      "request": { "body": { "phone": "13800138000", "password": "Passw0rd!", "nickname": "小羊", "captcha": "123456" } },
+      "extract": [{ "variable": "token", "subject": "responseJson", "expression": "$.data.access_token" }],
+      "expect": {
+        "httpStatus": 200,
+        "assertions": [
+          { "subject": "responseJson", "path": "$.code", "comparison": "equal", "value": "0" },
+          { "subject": "responseJson", "path": "$.data.access_token", "comparison": "exists" }
+        ]
+      },
+      "rationale": "注册成功返回访问令牌"
+    },
+    {
+      "id": "create-order-no-auth",
+      "name": "未带 token 创建订单应被拦截",
+      "operation": "POST /orders",
+      "category": "security",
+      "request": { "body": { "productId": 1001, "quantity": 1, "address": { "province": "广东省", "city": "汕头市", "detail": "某街道 1 号" } } },
+      "expect": {
+        "httpStatus": 200,
+        "assertions": [{ "subject": "responseJson", "path": "$.code", "comparison": "equal", "value": "401" }]
+      },
+      "rationale": "AuthInterceptor 拦截没有凭证的请求"
+    },
+    {
+      "id": "create-order-ok",
+      "name": "带 token 创建订单成功",
+      "operation": "POST /orders",
+      "category": "positive",
+      "request": {
+        "headers": { "Authorization": "Bearer {{shop_token}}" },
+        "body": { "productId": 1001, "quantity": 2, "address": { "province": "广东省", "city": "汕头市", "detail": "某街道 1 号" }, "remark": "请尽快发货" }
+      },
+      "expect": {
+        "httpStatus": 200,
+        "assertions": [
+          { "subject": "responseJson", "path": "$.code", "comparison": "equal", "value": "0" },
+          { "subject": "responseJson", "path": "$.data.id", "comparison": "exists" }
+        ]
+      },
+      "rationale": "正常下单"
+    }
+  ]
+}

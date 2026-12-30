@@ -1,0 +1,25 @@
+# 建议复制为 <项目根>/.apifox-agent/.gitignore
+# 可再生 / 运行期产物：不入库
+reports/
+tests/generated/
+scenarios/generated/
+sync/snapshots/
+sync/openapi-delta.json
+sync/environment-update.json
+sync/change-plan.json
+sync/change-plan.md
+stub/.state/
+*.log
+
+# 需要团队共享的（可入库，也包含项目 ID 等非敏感配置）：
+#   config.json
+#   analysis/inventory.json
+#   analysis/auth-analysis.json
+#   analysis/field-analysis.json
+#   spec/openapi.json
+#   spec/endpoint-map.json
+#   tests/design.json
+#   scenarios/design.json
+#   sync/sync-state.json
+#   sync/baseline.openapi.json
+# 注意：不要把 .env、访问令牌、测试账号密码写入任何入库文件。

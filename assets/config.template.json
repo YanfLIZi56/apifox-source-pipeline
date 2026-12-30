@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "project": {
+    "name": "<项目名>",
+    "sourceRoot": ".",
+    "language": "java|python|typescript|javascript|go|csharp|other",
+    "framework": "spring-boot|fastapi|nestjs|express|gin|..."
+  },
+  "apifox": {
+    "projectId": 0,
+    "environmentId": null,
+    "branch": null,
+    "baseUrl": null,
+    "writeMode": null
+  },
+  "openapi": {
+    "title": "<项目名> API",
+    "version": "1.0.0",
+    "description": "",
+    "servers": [],
+    "tagDescriptions": {},
+    "responseEnvelope": {
+      "httpStatus": 200,
+      "contentType": "application/json",
+      "description": "业务响应",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "code": { "type": "integer" },
+          "message": { "type": "string" },
+          "data": { "nullable": true }
+        },
+        "required": ["code", "message"]
+      },
+      "successExample": { "code": 0, "message": "success", "data": null }
+    }
+  },
+  "scope": {
+    "includeModules": [],
+    "includePaths": [],
+    "excludePaths": [],
+    "alwaysIncludeAuthEndpoints": true
+  },
+  "runtime": {
+    "probeAllowed": false,
+    "allowLocalStub": false,
+    "probeBaseUrl": null,
+    "testAccountHint": ""
+  }
+}

@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "apifox-source-pipeline Config",
+  "type": "object",
+  "required": ["version", "project", "apifox", "openapi"],
+  "properties": {
+    "version": { "const": 1 },
+    "project": {
+      "type": "object",
+      "required": ["name", "sourceRoot", "language", "framework"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "sourceRoot": { "type": "string", "minLength": 1, "description": "相对项目根目录（.apifox-agent 的上一级）或绝对路径" },
+        "language": { "type": "string", "enum": ["java", "python", "typescript", "javascript", "go", "csharp", "other"] },
+        "framework": { "type": "string", "minLength": 1 },
+        "repoRoot": { "type": "string", "description": "可选：源码 Git 仓库根目录；默认等于 sourceRoot" }
+      },
+      "additionalProperties": true
+    },
+    "apifox": {
+      "type": "object",
+      "required": ["projectId"],
+      "properties": {
+        "projectId": { "type": ["integer", "string"], "description": "Apifox 项目 ID（数字或数字字符串）" },
+        "environmentId": { "type": ["integer", "string", "null"], "description": "运行/探测使用的 Apifox 环境 ID" },
+        "branch": { "type": ["string", "null"], "description": "null/省略 = main；AI 分支写分支名" },
+        "baseUrl": { "type": ["string", "null"], "description": "测试环境或本地契约桩的 baseUrl；写进 Apifox 环境" },
+        "writeMode": { "type": ["string", "null"], "enum": ["direct", "ai-branch", null] },
+        "categories": {
+          "type": "object",
+          "description": "Apifox 测试用例分类 ID（可通过 apifox test-case category --project <id> 获取）",
+          "properties": {
+            "positive": { "type": ["integer", "string", "null"] },
+            "negative": { "type": ["integer", "string", "null"] },
+            "boundary": { "type": ["integer", "string", "null"] },
+            "security": { "type": ["integer", "string", "null"] },
+            "other": { "type": ["integer", "string", "null"] }
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    },
+    "openapi": {
+      "type": "object",
+      "required": ["title", "version"],
+      "properties": {
+        "title": { "type": "string", "minLength": 1 },
+        "version": { "type": "string", "minLength": 1 },
+        "description": { "type": "string" },
+        "servers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["url"],
+            "properties": { "url": { "type": "string" }, "description": { "type": "string" } }
+          }
+        },
+        "tagDescriptions": { "type": "object", "additionalProperties": { "type": "string" } },
+        "responseEnvelope": {
+          "type": "object",
+          "description": "端点没有自定义 responses 时使用的默认响应包装",
+          "properties": {
+            "httpStatus": { "type": "integer" },
+            "contentType": { "type": "string" },
+            "description": { "type": "string" },
+            "schema": { "type": "object" },
+            "successExample": {}
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    },
+    "scope": {
+      "type": "object",
+      "properties": {
+        "includeModules": { "type": "array", "items": { "type": "string" } },
+        "includePaths": { "type": "array", "items": { "type": "string" } },
+        "excludePaths": { "type": "array", "items": { "type": "string" } },
+        "alwaysIncludeAuthEndpoints": { "type": "boolean" }
+      },
+      "additionalProperties": true
+    },
+    "runtime": {
+      "type": "object",
+      "properties": {
+        "probeAllowed": { "type": "boolean" },
+        "allowLocalStub": { "type": "boolean" },
+        "probeBaseUrl": { "type": ["string", "null"] },
+        "testAccountHint": { "type": "string" }
+      },
+      "additionalProperties": true
+    }
+  },
+  "additionalProperties": true
+}

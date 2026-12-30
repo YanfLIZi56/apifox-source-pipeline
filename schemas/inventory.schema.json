@@ -1,0 +1,107 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "API Inventory",
+  "type": "object",
+  "required": ["generatedAt", "models", "endpoints"],
+  "properties": {
+    "generatedAt": { "type": "string" },
+    "sourceRoot": { "type": "string" },
+    "language": { "type": "string" },
+    "framework": { "type": "string" },
+    "notes": { "type": "string" },
+    "models": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/Model" }
+    },
+    "endpoints": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/Endpoint" }
+    }
+  },
+  "$defs": {
+    "Field": {
+      "type": "object",
+      "required": ["name", "type", "nullable"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "type": { "type": "string", "enum": ["string", "integer", "number", "boolean", "array", "object", "file", "unknown"] },
+        "format": { "type": ["string", "null"] },
+        "nullable": { "type": "boolean" },
+        "model": { "type": ["string", "null"], "description": "type=object 时引用的模型名" },
+        "items": { "type": ["object", "null"], "description": "type=array 时的元素类型 {type, format?, model?}" },
+        "sourceRef": { "type": "string" },
+        "notes": { "type": "string" }
+      },
+      "additionalProperties": true
+    },
+    "Model": {
+      "type": "object",
+      "required": ["fields"],
+      "properties": {
+        "source": { "type": "string" },
+        "notes": { "type": "string" },
+        "fields": { "type": "array", "items": { "$ref": "#/$defs/Field" } }
+      },
+      "additionalProperties": true
+    },
+    "Param": {
+      "type": "object",
+      "required": ["in", "name", "type"],
+      "properties": {
+        "in": { "type": "string", "enum": ["path", "query", "header", "cookie"] },
+        "name": { "type": "string", "minLength": 1 },
+        "type": { "type": "string", "enum": ["string", "integer", "number", "boolean", "array", "object", "file"] },
+        "required": { "type": "boolean" },
+        "nullable": { "type": "boolean" },
+        "description": { "type": "string" },
+        "example": {},
+        "constraints": { "type": "object", "additionalProperties": true },
+        "sourceRef": { "type": "string" }
+      },
+      "additionalProperties": true
+    },
+    "Response": {
+      "type": "object",
+      "required": ["status"],
+      "properties": {
+        "status": { "type": "string", "pattern": "^[0-9]{3}$" },
+        "description": { "type": "string" },
+        "contentType": { "type": "string" },
+        "schema": { "type": "object" },
+        "example": {}
+      },
+      "additionalProperties": true
+    },
+    "Endpoint": {
+      "type": "object",
+      "required": ["operationKey", "method", "path", "summary", "tag"],
+      "properties": {
+        "operationKey": { "type": "string", "pattern": "^(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS) /" },
+        "operationId": { "type": "string" },
+        "method": { "type": "string", "enum": ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"] },
+        "path": { "type": "string", "pattern": "^/" },
+        "summary": { "type": "string" },
+        "description": { "type": "string" },
+        "tag": { "type": "string" },
+        "authSchemeId": { "type": ["string", "null"] },
+        "isAuthEndpoint": { "type": "boolean" },
+        "streaming": { "type": "boolean" },
+        "deprecated": { "type": "boolean" },
+        "params": { "type": "array", "items": { "$ref": "#/$defs/Param" } },
+        "requestBody": {
+          "type": ["object", "null"],
+          "properties": {
+            "required": { "type": "boolean" },
+            "contentType": { "type": "string" },
+            "model": { "type": ["string", "null"] }
+          },
+          "additionalProperties": true
+        },
+        "responses": { "type": "array", "items": { "$ref": "#/$defs/Response" } },
+        "sourceRefs": { "type": "array", "items": { "type": "string" } },
+        "notes": { "type": "string" }
+      },
+      "additionalProperties": true
+    }
+  }
+}

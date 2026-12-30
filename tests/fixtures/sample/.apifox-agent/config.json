@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "project": {
+    "name": "shop-demo",
+    "sourceRoot": ".",
+    "language": "java",
+    "framework": "spring-boot"
+  },
+  "apifox": {
+    "projectId": 12345,
+    "environmentId": null,
+    "branch": null,
+    "baseUrl": "http://127.0.0.1:8080",
+    "writeMode": "direct"
+  },
+  "openapi": {
+    "title": "Shop Demo API",
+    "version": "1.0.0",
+    "description": "Fixture project used by apifox-source-pipeline self tests",
+    "servers": [{ "url": "http://127.0.0.1:8080", "description": "local stub" }],
+    "tagDescriptions": { "Auth": "注册与登录", "Orders": "订单" },
+    "responseEnvelope": {
+      "httpStatus": 200,
+      "contentType": "application/json",
+      "description": "业务响应（HTTP 200；code 0 成功，401 未登录）",
+      "schema": {
+        "type": "object",
+        "properties": { "code": { "type": "integer" }, "message": { "type": "string" }, "data": { "nullable": true } },
+        "required": ["code", "message"]
+      },
+      "successExample": { "code": 0, "message": "success", "data": null }
+    }
+  },
+  "runtime": { "probeAllowed": false, "allowLocalStub": true }
+}

@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Authentication Analysis",
+  "type": "object",
+  "required": ["schemes"],
+  "properties": {
+    "generatedAt": { "type": "string" },
+    "schemes": { "type": "array", "items": { "$ref": "#/$defs/Scheme" } },
+    "probe": { "type": "object", "description": "可选：一次正向登录/注册探测的脱敏观察结果" },
+    "openQuestions": { "type": "array", "items": { "type": "string" } }
+  },
+  "$defs": {
+    "IssueItem": {
+      "type": "object",
+      "required": ["variable"],
+      "properties": {
+        "name": { "type": "string", "description": "Cookie / Header 名；响应体字段可省略" },
+        "path": { "type": "string", "description": "响应体 JSONPath 提取路径" },
+        "variable": { "type": "string", "description": "场景/用例中引用的变量名" },
+        "scope": { "type": "string", "enum": ["globals", "local"] },
+        "httpOnly": { "type": "boolean" },
+        "pathAttr": { "type": "string" },
+        "sameSite": { "type": "string" },
+        "note": { "type": "string" }
+      },
+      "additionalProperties": true
+    },
+    "Credential": {
+      "type": "object",
+      "required": ["in", "name"],
+      "properties": {
+        "in": { "type": "string", "enum": ["header", "cookie", "query"] },
+        "name": { "type": "string", "minLength": 1 },
+        "prefix": { "type": "string", "description": "如 'Bearer '；无前缀为空字符串" },
+        "valueTemplate": { "type": "string", "description": "如 'Bearer {{app_token}}'" },
+        "note": { "type": "string" }
+      },
+      "additionalProperties": true
+    },
+    "Scheme": {
+      "type": "object",
+      "required": ["id", "name", "issuedBy", "issue", "guard", "confidence"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_.-]+$" },
+        "name": { "type": "string" },
+        "issuedBy": { "type": "array", "items": { "type": "string" } },
+        "issue": {
+          "type": "object",
+          "required": ["body", "cookies", "headers"],
+          "properties": {
+            "body": { "type": "array", "items": { "$ref": "#/$defs/IssueItem" } },
+            "cookies": { "type": "array", "items": { "$ref": "#/$defs/IssueItem" } },
+            "headers": { "type": "array", "items": { "$ref": "#/$defs/IssueItem" } }
+          },
+          "additionalProperties": true
+        },
+        "guard": {
+          "type": "object",
+          "required": ["impl", "protects", "credential"],
+          "properties": {
+            "impl": { "type": "string" },
+            "protects": { "type": "array", "items": { "type": "string" } },
+            "public": { "type": "array", "items": { "type": "string" } },
+            "credential": { "$ref": "#/$defs/Credential" },
+            "identity": { "type": "string" },
+            "evidence": { "type": "array", "items": { "type": "string" } }
+          },
+          "additionalProperties": true
+        },
+        "failureShape": {
+          "type": "object",
+          "properties": {
+            "httpStatus": { "type": "integer" },
+            "businessCodePath": { "type": "string" },
+            "unauthorizedValues": { "type": "array" },
+            "message": { "type": "string" }
+          },
+          "additionalProperties": true
+        },
+        "confidence": { "type": "string", "enum": ["high", "medium", "low"] },
+        "evidence": { "type": "array", "items": { "type": "string" } }
+      },
+      "additionalProperties": true
+    }
+  }
+}

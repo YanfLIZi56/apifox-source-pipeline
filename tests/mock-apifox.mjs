@@ -1,0 +1,102 @@
+#!/usr/bin/env node
+/**
+ * 离线 selftest 用的假 Apifox CLI：
+ * 只模拟 sync-apifox.mjs 用到的命令（import / endpoint list|delete / project settings get /
+ * environment update / cli-schema validate），把云端状态写到 MOCK_APIFOX_STATE 指向的 JSON 文件。
+ * 不会访问网络。
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+
+const stateFile = process.env.MOCK_APIFOX_STATE;
+if (!stateFile) {
+  console.error('MOCK_APIFOX_STATE is not set');
+  process.exit(1);
+}
+
+function load() {
+  try {
+    const s = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    return { endpoints: s.endpoints || {}, nextId: s.nextId || 1, calls: s.calls || [], imports: s.imports || [], environment: s.environment || null };
+  } catch {
+    return { endpoints: {}, nextId: 1, calls: [], imports: [], environment: null };
+  }
+}
+function save(st) {
+  fs.mkdirSync(path.dirname(stateFile), { recursive: true });
+  fs.writeFileSync(stateFile, JSON.stringify(st, null, 2) + '\n', 'utf8');
+}
+
+const args = process.argv.slice(2);
+const st = load();
+st.calls.push(args);
+
+function opt(name) {
+  const i = args.indexOf(name);
+  return i >= 0 ? args[i + 1] : null;
+}
+function done(obj) {
+  save(st);
+  process.stdout.write(JSON.stringify(obj) + '\n');
+}
+
+const cmd = args[0];
+const sub = args[1];
+
+if (cmd === '--version') {
+  process.stdout.write('mock-apifox 0.0.0\n');
+} else if (cmd === 'import') {
+  const file = opt('--file');
+  const spec = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const keys = [];
+  const methods = ['get', 'post', 'put', 'delete', 'patch', 'head', 'options'];
+  for (const [p, item] of Object.entries(spec.paths || {})) {
+    for (const m of methods) {
+      if (!item || !item[m]) continue;
+      const key = `${m.toUpperCase()} ${p}`;
+      keys.push(key);
+      if (!st.endpoints[key]) {
+        st.endpoints[key] = { id: `ep-${st.nextId++}`, method: m.toUpperCase(), path: p };
+      }
+    }
+  }
+  st.imports.push({ file: path.basename(file), keys });
+  done({ success: true, data: { imported: keys.length }, agentHints: { summary: `mock imported ${keys.length}` } });
+} else if (cmd === 'endpoint' && sub === 'list') {
+  done({ success: true, data: Object.values(st.endpoints) });
+} else if (cmd === 'endpoint' && sub === 'delete') {
+  const id = args[2];
+  const entry = Object.entries(st.endpoints).find(([, ep]) => ep.id === id);
+  if (!entry) {
+    done({ success: false, error: { message: `mock endpoint not found: ${id}` } });
+  } else {
+    delete st.endpoints[entry[0]];
+    done({ success: true, data: { id } });
+  }
+} else if (cmd === 'project' && sub === 'settings' && args[2] === 'get') {
+  done({
+    success: true,
+    data: {
+      servers: [
+        { id: 'default', name: '默认服务' },
+        { id: 777, moduleId: 777, name: '默认服务' },
+      ],
+    },
+  });
+} else if (cmd === 'environment' && sub === 'update') {
+  const envId = args[2];
+  const file = opt('--file');
+  const payload = JSON.parse(fs.readFileSync(file, 'utf8'));
+  st.environment = { envId: String(envId), file: path.basename(file), payload };
+  done({ success: true, data: { id: envId } });
+} else if (cmd === 'cli-schema' && sub === 'validate') {
+  const file = opt('--file');
+  let valid = false;
+  try {
+    const payload = JSON.parse(fs.readFileSync(file, 'utf8'));
+    valid = typeof payload.baseUrl === 'string' && payload.baseUrls && typeof payload.baseUrls === 'object';
+  } catch { valid = false; }
+  done({ success: true, valid });
+} else {
+  done({ success: false, error: { message: `mock unsupported command: ${args.join(' ')}` } });
+}

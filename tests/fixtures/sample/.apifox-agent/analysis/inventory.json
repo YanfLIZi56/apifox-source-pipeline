@@ -1,0 +1,103 @@
+{
+  "generatedAt": "2026-01-01T00:00:00Z",
+  "sourceRoot": ".",
+  "language": "java",
+  "framework": "spring-boot",
+  "notes": "self-test fixture",
+  "models": {
+    "RegisterRequest": {
+      "source": "src/main/java/com/example/user/RegisterRequest.java",
+      "fields": [
+        { "name": "phone", "type": "string", "nullable": false },
+        { "name": "password", "type": "string", "nullable": false },
+        { "name": "nickname", "type": "string", "nullable": true },
+        { "name": "captcha", "type": "string", "nullable": false },
+        { "name": "inviteCode", "type": "string", "nullable": true },
+        { "name": "createTime", "type": "string", "nullable": true },
+        { "name": "deleted", "type": "integer", "nullable": false }
+      ]
+    },
+    "AddressDto": {
+      "source": "src/main/java/com/example/order/AddressDto.java",
+      "fields": [
+        { "name": "province", "type": "string", "nullable": false },
+        { "name": "city", "type": "string", "nullable": false },
+        { "name": "detail", "type": "string", "nullable": false },
+        { "name": "internalCode", "type": "string", "nullable": true },
+        { "name": "createTime", "type": "string", "nullable": true }
+      ]
+    },
+    "OrderCreateDto": {
+      "source": "src/main/java/com/example/order/OrderCreateDto.java",
+      "fields": [
+        { "name": "productId", "type": "integer", "nullable": false },
+        { "name": "quantity", "type": "integer", "nullable": false },
+        { "name": "address", "type": "object", "model": "AddressDto", "nullable": false },
+        { "name": "remark", "type": "string", "nullable": true },
+        { "name": "createTime", "type": "string", "nullable": true },
+        { "name": "updateTime", "type": "string", "nullable": true }
+      ]
+    }
+  },
+  "endpoints": [
+    {
+      "operationKey": "POST /auth/register",
+      "operationId": "register",
+      "method": "POST",
+      "path": "/auth/register",
+      "summary": "用户注册",
+      "description": "注册成功返回访问令牌",
+      "tag": "Auth",
+      "authSchemeId": null,
+      "isAuthEndpoint": true,
+      "params": [],
+      "requestBody": { "required": true, "contentType": "application/json", "model": "RegisterRequest" },
+      "responses": [
+        { "status": "200", "description": "注册成功", "contentType": "application/json", "example": { "code": 0, "message": "success", "data": { "id": 1, "access_token": "token-value" } } }
+      ],
+      "sourceRefs": ["src/main/java/com/example/auth/AuthController.java:18"]
+    },
+    {
+      "operationKey": "POST /orders",
+      "operationId": "createOrder",
+      "method": "POST",
+      "path": "/orders",
+      "summary": "创建订单",
+      "tag": "Orders",
+      "authSchemeId": "shop-jwt",
+      "params": [
+        { "in": "query", "name": "dryRun", "type": "boolean", "required": false, "description": "仅校验不落库", "example": false }
+      ],
+      "requestBody": { "required": true, "contentType": "application/json", "model": "OrderCreateDto" },
+      "responses": [
+        { "status": "200", "description": "创建结果", "contentType": "application/json", "example": { "code": 0, "message": "success", "data": { "id": 1001 } } }
+      ],
+      "sourceRefs": ["src/main/java/com/example/order/OrderController.java:24"]
+    },
+    {
+      "operationKey": "GET /orders/{id}",
+      "operationId": "getOrder",
+      "method": "GET",
+      "path": "/orders/{id}",
+      "summary": "查询订单详情",
+      "tag": "Orders",
+      "authSchemeId": "shop-jwt",
+      "params": [
+        { "in": "path", "name": "id", "type": "integer", "required": true, "description": "订单 ID", "example": 1001 }
+      ],
+      "sourceRefs": ["src/main/java/com/example/order/OrderController.java:31"]
+    },
+    {
+      "operationKey": "GET /orders/stream",
+      "operationId": "streamOrders",
+      "method": "GET",
+      "path": "/orders/stream",
+      "summary": "订单实时事件流",
+      "tag": "Orders",
+      "authSchemeId": "shop-jwt",
+      "streaming": true,
+      "params": [],
+      "sourceRefs": ["src/main/java/com/example/order/OrderController.java:40"]
+    }
+  ]
+}

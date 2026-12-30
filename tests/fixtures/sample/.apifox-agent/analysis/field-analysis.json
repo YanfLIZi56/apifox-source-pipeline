@@ -1,0 +1,47 @@
+{
+  "generatedAt": "2026-01-01T00:00:00Z",
+  "operations": [
+    {
+      "operation": "POST /auth/register",
+      "model": "RegisterRequest",
+      "contentType": "application/json",
+      "fields": [
+        { "name": "phone", "type": "string", "required": true, "nullable": false, "description": "手机号", "example": "13800138000", "constraints": { "pattern": "^1[3-9]\\d{9}$" }, "evidence": ["RegisterRequest.java:8", "AuthController.java:20"] },
+        { "name": "password", "type": "string", "required": true, "nullable": false, "description": "密码", "example": "Passw0rd!", "constraints": { "minLength": 6 }, "evidence": ["AuthController.java:20"] },
+        { "name": "nickname", "type": "string", "required": false, "nullable": true, "description": "昵称", "example": "小羊", "evidence": ["AuthController.java:20"] },
+        { "name": "captcha", "type": "string", "required": true, "nullable": false, "description": "短信验证码", "example": "123456", "evidence": ["AuthServiceImpl.register:41"] }
+      ],
+      "excluded": [
+        { "name": "inviteCode", "reason": "注册接口当前不读取邀请码", "category": "not-used-in-operation", "evidence": ["AuthServiceImpl.register:41"] },
+        { "name": "createTime", "reason": "注册时由服务端自动写入", "category": "server-managed", "evidence": ["AuthServiceImpl.register:58"] },
+        { "name": "deleted", "reason": "内部软删标记，由服务端维护", "category": "internal", "evidence": ["RegisterRequest.java:22"] }
+      ]
+    },
+    {
+      "operation": "POST /orders",
+      "model": "OrderCreateDto",
+      "contentType": "application/json",
+      "fields": [
+        { "name": "productId", "type": "integer", "required": true, "nullable": false, "description": "商品 ID", "example": 1001, "evidence": ["OrderController.java:24", "OrderServiceImpl.create:33"] },
+        { "name": "quantity", "type": "integer", "required": true, "nullable": false, "description": "购买数量", "example": 2, "constraints": { "minimum": 1 }, "evidence": ["OrderServiceImpl.create:36"] },
+        {
+          "name": "address", "type": "object", "model": "AddressDto", "required": true, "nullable": false, "description": "收货地址", "evidence": ["OrderServiceImpl.create:40"],
+          "fields": [
+            { "name": "province", "type": "string", "required": true, "nullable": false, "description": "省", "example": "广东省", "evidence": ["AddressDto.java:8"] },
+            { "name": "city", "type": "string", "required": true, "nullable": false, "description": "市", "example": "汕头市", "evidence": ["AddressDto.java:9"] },
+            { "name": "detail", "type": "string", "required": true, "nullable": false, "description": "详细地址", "example": "某街道 1 号", "evidence": ["AddressDto.java:10"] }
+          ],
+          "excluded": [
+            { "name": "internalCode", "reason": "内部编码，接口不接收", "category": "internal", "evidence": ["AddressDto.java:12"] },
+            { "name": "createTime", "reason": "服务端生成", "category": "server-managed", "evidence": ["OrderServiceImpl.create:45"] }
+          ]
+        },
+        { "name": "remark", "type": "string", "required": false, "nullable": true, "description": "订单备注", "example": "", "evidence": ["OrderServiceImpl.create:42"] }
+      ],
+      "excluded": [
+        { "name": "createTime", "reason": "创建订单时由服务端填充", "category": "server-managed", "evidence": ["OrderServiceImpl.create:48"] },
+        { "name": "updateTime", "reason": "创建时由服务端填充", "category": "server-managed", "evidence": ["OrderServiceImpl.create:48"] }
+      ]
+    }
+  ]
+}

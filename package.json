@@ -1,0 +1,11 @@
+{
+  "name": "apifox-source-pipeline",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Agent skill: source code -> field-level Apifox API docs, tests, multi-step scenarios, incremental sync",
+  "license": "MIT",
+  "scripts": {
+    "test": "node tests/selftest.mjs"
+  }
+}

@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Request Body Field Analysis",
+  "type": "object",
+  "required": ["operations"],
+  "properties": {
+    "generatedAt": { "type": "string" },
+    "operations": { "type": "array", "items": { "$ref": "#/$defs/OperationAnalysis" } }
+  },
+  "$defs": {
+    "Excluded": {
+      "type": "object",
+      "required": ["name", "reason", "category", "evidence"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "reason": { "type": "string", "minLength": 1 },
+        "category": {
+          "type": "string",
+          "enum": ["not-used-in-operation", "server-managed", "internal", "computed", "ignored", "deprecated", "other"]
+        },
+        "evidence": { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 1 }
+      },
+      "additionalProperties": true
+    },
+    "Items": {
+      "type": ["object", "null"],
+      "required": ["type"],
+      "properties": {
+        "type": { "type": "string", "enum": ["string", "integer", "number", "boolean", "array", "object", "file"] },
+        "format": { "type": ["string", "null"] },
+        "nullable": { "type": "boolean" },
+        "description": { "type": "string" },
+        "example": {},
+        "enum": { "type": "array" },
+        "constraints": { "type": "object", "additionalProperties": true },
+        "model": { "type": ["string", "null"] },
+        "fields": { "type": "array", "items": { "$ref": "#/$defs/Field" } },
+        "excluded": { "type": "array", "items": { "$ref": "#/$defs/Excluded" } },
+        "items": { "$ref": "#/$defs/Items" },
+        "evidence": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+      },
+      "additionalProperties": true
+    },
+    "Field": {
+      "type": "object",
+      "required": ["name", "type", "required", "nullable", "description", "evidence"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "type": { "type": "string", "enum": ["string", "integer", "number", "boolean", "array", "object", "file"] },
+        "format": { "type": ["string", "null"] },
+        "required": { "type": "boolean" },
+        "nullable": { "type": "boolean" },
+        "description": { "type": "string" },
+        "example": {},
+        "enum": { "type": "array" },
+        "constraints": { "type": "object", "additionalProperties": true },
+        "model": { "type": ["string", "null"] },
+        "fields": { "type": "array", "items": { "$ref": "#/$defs/Field" } },
+        "excluded": { "type": "array", "items": { "$ref": "#/$defs/Excluded" } },
+        "items": { "$ref": "#/$defs/Items" },
+        "evidence": { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 1 }
+      },
+      "additionalProperties": true
+    },
+    "OperationAnalysis": {
+      "type": "object",
+      "required": ["operation", "fields"],
+      "properties": {
+        "operation": { "type": "string" },
+        "model": { "type": ["string", "null"] },
+        "contentType": { "type": "string" },
+        "description": { "type": "string" },
+        "fields": { "type": "array", "items": { "$ref": "#/$defs/Field" } },
+        "excluded": { "type": "array", "items": { "$ref": "#/$defs/Excluded" } },
+        "notes": { "type": "string" }
+      },
+      "additionalProperties": true
+    }
+  }
+}
