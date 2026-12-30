@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { validateSchema } from './lib/schema.mjs';
-import { SKILL_ROOT, parseArgs, readJson, loadSchemas, collectTemplates, nonEmptyStringArray, printErrors } from './lib/common.mjs';
+import { SKILL_ROOT, parseArgs, readJson, loadSchemas, collectTemplates, nonEmptyStringArray, printErrors, resolveFieldAnalysis } from './lib/common.mjs';
 
 export function validateWorkspace(workspaceDir, { quiet = false } = {}) {
   const ws = path.resolve(workspaceDir);
@@ -89,6 +89,9 @@ export function validateWorkspace(workspaceDir, { quiet = false } = {}) {
 
   /* ---------- field-analysis ---------- */
   const faOps = Array.isArray(fieldAnalysis.operations) ? fieldAnalysis.operations : [];
+  const faResolved = resolveFieldAnalysis(inventory, fieldAnalysis);
+  for (const issue of faResolved.defaultIssues) errors.push(`field-analysis: ${issue}`);
+  const defaultsForModel = faResolved.defaultsFor;
   const faMap = new Map();
   for (const op of faOps) {
     if (!op || typeof op !== 'object') continue;
@@ -137,13 +140,13 @@ export function validateWorkspace(workspaceDir, { quiet = false } = {}) {
     if (items.type === 'object') {
       const childModel = items.model || rawItems.model || f.model || null;
       if (childModel || Array.isArray(items.fields) || Array.isArray(items.excluded)) {
-        validateFields(items.fields || [], items.excluded || [], childModel, `${where}[]`);
+        validateFields(items.fields || [], items.excluded || [], childModel, `${where}[]`, defaultsForModel(childModel));
       } else {
         errors.push(`${where}: 对象数组必须提供 items.fields / items.excluded 做字段裁决`);
       }
     }
   }
-  function validateFields(fields, excluded, modelName, where) {
+  function validateFields(fields, excluded, modelName, where, defaultsNames) {
     const model = modelName ? models[modelName] : null;
     if (modelName && !model) errors.push(`${where}: inventory.models 缺少模型 ${modelName}`);
     const rawFields = model ? new Map((model.fields || []).map((f) => [f.name, f])) : null;
@@ -161,7 +164,7 @@ export function validateWorkspace(workspaceDir, { quiet = false } = {}) {
       if (f.type === 'object') {
         const childModel = f.model || raw?.model || null;
         if (childModel || Array.isArray(f.fields) || Array.isArray(f.excluded)) {
-          validateFields(f.fields || [], f.excluded || [], childModel, `${where}.${f.name}`);
+          validateFields(f.fields || [], f.excluded || [], childModel, `${where}.${f.name}`, defaultsForModel(childModel));
         } else {
           warnings.push(`${where}.${f.name}: 对象字段没有 fields，OpenAPI 只能写 object`);
         }
@@ -171,9 +174,12 @@ export function validateWorkspace(workspaceDir, { quiet = false } = {}) {
     }
     const excludedNames = validateExcluded(excluded, rawFields, where);
     for (const n of included) if (excludedNames.has(n)) errors.push(`${where}: 字段 ${n} 同时出现在 fields 与 excluded`);
+    const effExcluded = new Set([...excludedNames, ...(defaultsNames || [])]);
     if (rawFields) {
       for (const rawName of rawFields.keys()) {
-        if (!included.has(rawName) && !excludedNames.has(rawName)) errors.push(`${where}: 模型 ${modelName} 的字段 ${rawName} 没有被裁决（必须出现在 fields 或 excluded）`);
+        if (included.has(rawName)) continue;
+        if (!effExcluded.has(rawName)) errors.push(`${where}: 模型 ${modelName} 的字段 ${rawName} 没有被裁决（必须出现在 fields / excluded / exclusionDefaults）`);
+        else if (!excludedNames.has(rawName)) summary.excludedFields++;
       }
     }
   }
@@ -182,7 +188,8 @@ export function validateWorkspace(workspaceDir, { quiet = false } = {}) {
     const ep = endpointsByKey.get(op.operation);
     if (!ep || !ep.requestBody) continue;
     const modelName = op.model || ep.requestBody.model || null;
-    validateFields(op.fields || [], op.excluded || [], modelName, `field-analysis ${op.operation}`);
+    const r = faResolved.ops.get(op.operation);
+    validateFields(r?.fields || [], op.excluded || [], modelName, `field-analysis ${op.operation}`, r?.defaultsNames);
   }
 
   /* ---------- 可选：tests/design.json ---------- */

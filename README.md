@@ -14,14 +14,16 @@
 ## 能力
 
 - **字段级接口文档**：按 operation 分析 Controller → Service → Mapper/XML/SQL → Entity；复杂嵌套对象/数组对象递归裁剪；每个结论有 `file:line` 证据
-- **契约正确的 OpenAPI**：内联请求体 schema、`required`、`nullable`、`description`、`constraints`、`example`、响应包装、鉴权 scheme
+- **token 友好的差分机制**：同构模块先深读一个代表再差分阅读（相似性闸门保正确性）；分析产物支持差分表示（操作字段继承模型定义、样板排除 `exclusionDefaults` 声明一次），校验器按解析视图检查、编译产物与绝对式逐字节等价
+- **描述分层**：证据留工作区、项目级约定写一次、接口/字段只写特有业务行为（两条判据见 `references/description-style.md`），文档不掺框架噪音
+- **契约正确的 OpenAPI**：内联请求体 schema、`required`、`nullable`、`description`、`constraints`、`example`、响应包装、鉴权 scheme；MyBatis/生成式代码先扫 DDL（NOT NULL 无默认列 = 硬必填）
 - **鉴权机制发现**：不预设 token 在哪——读签发代码与拦截器/Filter/Guard/中间件，确定凭证在响应体 / `Set-Cookie` / 响应头，以及业务接口在 Header / Cookie / Query 怎么带（名称、前缀），支持一次受控的正向探测验证
 - **单接口测试用例**：按业务语义设计正向、负向、边界值、安全性（越权/IDOR）、幂等性、状态流转等用例，写入 Apifox 并执行
-- **多步业务场景**：登录 → 提取凭证到变量（全局/局部）→ 按 guard 要求注入 → 链路 id 传递（path/body）→ 清理步骤
-- **增量接口文档同步**：首次全量导入并记录 `firstSync`（时间 + Git commit + OpenAPI 基线）；之后基于 Git 提交 + 契约 diff 生成变更报告，用户确认后只增量导入变更接口、按 id 删除被删接口
-- **踩坑手册**：AI 写入权限与 AI 分支、模块级 baseUrl `http:///`、CLI stdout 噪音、场景绑定步骤丢 Header、Apifox 插件平铺 DTO 等 28 条
+- **多步业务场景**：登录 → 提取凭证到变量（全局/局部）→ 按 guard 要求注入 → 链路 id 传递（path/body）→ 清理步骤；方括号参数等 CLI 编码缺陷场景走 `customHttp` 传输
+- **增量接口文档同步**：首次全量导入并记录 `firstSync`（时间 + Git commit + OpenAPI 基线）；之后基于 Git 提交 + 契约 diff 生成变更报告，用户确认后只增量导入变更接口、按 id 删除被删接口；导入后自动对齐环境 baseUrls 与 endpoint serverId
+- **踩坑手册**：AI 写入权限与 AI 分支、模块级 baseUrl `http:///`、endpoint serverId 为空、CLI 方括号参数未编码、Windows 控制台编码连环坑等 32 条
 - **多语言适配**：参考文档覆盖 Spring Boot / FastAPI / NestJS / Express / Go Gin 等；Agent 直接读源码，不依赖固定扫描器
-- **零第三方依赖的通用辅助脚本**：校验器、OpenAPI 编译器、契约 diff、同步门禁（跨平台调用 Apifox CLI，兼容 Windows `.cmd` shim 与带空格/中文路径）
+- **零第三方依赖的通用辅助脚本**：校验器、OpenAPI 编译器、契约 diff、同步门禁、用例/场景 payload 渲染器（跨平台调用 Apifox CLI，兼容 Windows `.cmd` shim 与带空格/中文路径）
 
 ## 工作方式
 
@@ -45,11 +47,11 @@ Apifox 单接口测试用例 + 多步场景用例 → 执行 → reports/
 
 | 角色 | 负责 |
 |---|---|
-| **Agent** | 读源码与调用链、判断字段去留与必填/可空、发现鉴权位置、设计测试与场景、失败分诊、需要时向用户提问 |
-| **通用脚本** (`scripts/`) | JSON Schema/交叉引用/变量依赖校验、把分析产物编译为 OpenAPI、OpenAPI diff、首次/增量同步状态机与确认门 |
+| **Agent** | 读源码与调用链、判断字段去留与必填/可空、发现鉴权位置、设计测试与场景（写 design）、失败分诊、需要时向用户提问 |
+| **通用脚本** (`scripts/`) | JSON Schema/交叉引用/变量依赖校验、差分解析（继承 + 默认排除）、把分析产物编译为 OpenAPI、OpenAPI diff、首次/增量同步状态机与确认门、**design → Apifox payload 的机械渲染**（用例/场景） |
 | **已有 Apifox skills**（可选） | CLI 命令与资源写入细节（`apifox-cli`、`apifox-test-case`、`apifox-test-scenario`、`apifox-branch` 等）；没有时按 `references/apifox-cli-map.md` 与 `apifox --help` |
 
-脚本不含任何项目常量（无固定路径、无固定 projectId、无固定 token 位置）。校验不过或脚本覆盖不了时，Skill 要求 Agent 回到真实源码/响应并向用户提问，而不是绕过校验。
+判断与渲染的边界：测哪些接口、断言什么、用哪种凭证、哪步走 `customHttp`，全部由 Agent 写进 design 文件；渲染器只做无判断转换（查表、字段名换算、结构化），遇到未知结构**响亮失败**并打印 offending 条目，绝不静默降级。脚本不含任何项目常量（无固定路径、无固定 projectId、无固定 token 位置）。校验不过或脚本覆盖不了时，Skill 要求 Agent 回到真实源码/响应并向用户提问，而不是绕过校验。
 
 ## 安装
 
@@ -91,44 +93,50 @@ Agent 会按 `SKILL.md` 的阶段执行：预检与范围确认 → 源码/鉴�
 所有脚本位置：`<skill>/scripts/`，工作区参数默认 `.apifox-agent`。
 
 ```bash
-node scripts/validate.mjs .apifox-agent                              # 校验分析/测试/场景产物
+node scripts/validate.mjs .apifox-agent                              # 校验分析/测试/场景产物（支持差分表示）
 node scripts/build-openapi.mjs .apifox-agent                         # 分析产物 -> spec/openapi.json
 node scripts/openapi-diff.mjs old.json new.json [--json]            # 契约 diff（--fail-on-breaking）
-node scripts/sync-apifox.mjs .apifox-agent                           # 交互式同步（首次全量/之后增量）
+node scripts/sync-apifox.mjs .apifox-agent                           # 交互式同步（首次全量/之后增量；自动对齐 baseUrl/serverId）
 node scripts/sync-apifox.mjs .apifox-agent --plan-only               # 只分析，不写云端
 node scripts/sync-apifox.mjs .apifox-agent --yes                     # 已审阅，确认执行
 node scripts/sync-apifox.mjs .apifox-agent --assume-changed --yes    # 无新提交/无 Git 但确认改过接口
+node scripts/gen-case-payloads.mjs .apifox-agent                     # tests/design.json -> test-case-create payload
+node scripts/gen-scenario-payloads.mjs .apifox-agent [design 文件…]   # 场景 design -> test-scenario-update payload
+node tests/selftest.mjs                                              # 离线自测（不访问网络/云端）
 ```
 
 ## Skill 结构
 
 ```
 apifox-source-pipeline/
-├─ SKILL.md                      # 入口：入口路由、8 个阶段、完成判据、红线
+├─ SKILL.md                      # 入口：入口路由、8 个阶段、完成判据、红线、token 纪律
 ├─ references/
 │  ├─ preflight.md               # 预检、范围/权限/环境/测试数据确认
-│  ├─ source-analysis.md         # 各框架的源码侦察方法与本 skill 的 inventory 契约
+│  ├─ source-analysis.md         # 源码侦察（同构模块差分阅读 + 相似性闸门）与 inventory 契约
 │  ├─ auth-analysis.md           # 鉴权发现：签发位置、guard 位置、探测与置信度
-│  ├─ dto-field-analysis.md      # 按 operation 的请求体字段裁决（必填/可空/排除）
+│  ├─ dto-field-analysis.md      # 按 operation 的请求体字段裁决（DDL 优先、差分写法、必填/可空/排除）
+│  ├─ description-style.md       # 描述分层规范：证据留工作区、约定写一次、只写特有行为
 │  ├─ openapi-contract.md        # 编译、评审与 OpenAPI 3.0 约定
 │  ├─ incremental-sync.md        # 首次全量 + Git/diff + 确认后的增量同步
 │  ├─ test-design.md             # 结合业务语义的单接口测试设计
-│  ├─ scenario-design.md         # 多步场景 + 动态变量 + 鉴权注入
+│  ├─ scenario-design.md         # 多步场景 + 动态变量 + 鉴权注入 + customHttp 传输
+│  ├─ cli-schema-cheatsheet.md   # Apifox CLI payload 结构速查（浓缩版）
 │  ├─ local-stub.md              # 用户同意时的本地契约桩
 │  ├─ failure-triage.md          # 六类失败分诊
-│  ├─ pitfalls.md                # 28 条实战坑
+│  ├─ pitfalls.md                # 32 条实战坑（含 Windows 控制台编码处理）
 │  └─ apifox-cli-map.md          # Apifox CLI 能力地图（细节指向官方 apifox-* skills）
 ├─ schemas/                      # config / inventory / auth-analysis / field-analysis / test-design / scenario-design
-├─ scripts/                      # 4 个通用脚本 + 极简 JSON Schema 校验器
+├─ scripts/                      # 校验/编译/diff/同步 + 用例与场景 payload 渲染器（零依赖）
 ├─ assets/                       # config 模板、workspace .gitignore
-├─ tests/                        # 离线 selftest + mock CLI + fixture 工作区
+├─ tests/                        # 离线 selftest + mock CLI + fixture 工作区（含差分格式与渲染器用例）
 ├─ README.md / README.en.md / LICENSE (MIT)
 ```
 
 ## 设计原则
 
 - **源码是事实来源**：路径、参数、字段、鉴权位置来自代码/探测证据，不靠模型记忆或字段名黑名单；每个结论带证据。
-- **Agent 做语义判断，脚本做确定性工作**：校验/编译/diff/同步状态由脚本保证一致性，语义分析由 Agent 按项目实际情况完成。
+- **Agent 做语义判断，脚本做确定性工作**：校验/编译/diff/同步/渲染由脚本保证一致性，语义分析由 Agent 按项目实际情况完成；渲染器不做任何写入判断，遇未知结构响亮失败。
+- **token 是成本**：同构模块差分阅读（便宜地验证相似而不是假设相似）、分析产物差分表示、CLI 大输出落盘后 grep 关键行、描述只写特有行为——语义判断的预算优先。
 - **写云端必须确认**：首次/增量写入前给出摘要；删除接口、覆盖资源、合并分支要单独确认；遇 AI 权限拦截让用户选直接编辑或 AI 分支。
 - **可恢复**：工作区产物即状态；同步失败不推进基线；换项目/分支用新工作区，避免状态串用。
 - **不碰生产、不泄密**：登录探测只用于用户确认的测试环境；不记录真实 token/密码/隐私示例。

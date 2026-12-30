@@ -5,6 +5,14 @@
   "required": ["operations"],
   "properties": {
     "generatedAt": { "type": "string" },
+    "exclusionDefaults": {
+      "type": "object",
+      "description": "模型级默认排除声明（差分格式）：键为 \"_global\"（对所有模型生效）或 inventory.models 中的模型名；值为 Excluded 数组。操作级 excluded 只需写与默认不同的条目；include（fields）优先于默认排除。",
+      "additionalProperties": {
+        "type": "array",
+        "items": { "$ref": "#/$defs/Excluded" }
+      }
+    },
     "operations": { "type": "array", "items": { "$ref": "#/$defs/OperationAnalysis" } }
   },
   "$defs": {
@@ -43,7 +51,8 @@
     },
     "Field": {
       "type": "object",
-      "required": ["name", "type", "required", "nullable", "description", "evidence"],
+      "required": ["name"],
+      "description": "差分格式：除 name 外的属性可省略，省略时从 inventory.models 对应字段继承（type/format/nullable ← 模型字段；description ← notes；evidence ← sourceRef；required 不继承，缺省 false）。无模型字段可继承时（自定义 body），validate.mjs 要求显式提供 type/required/nullable/description/evidence。",
       "properties": {
         "name": { "type": "string", "minLength": 1 },
         "type": { "type": "string", "enum": ["string", "integer", "number", "boolean", "array", "object", "file"] },

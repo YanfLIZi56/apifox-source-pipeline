@@ -278,6 +278,10 @@ try {
   check(syncState2.history.length === 2 && syncState2.history[1].mode === 'incremental' && !!syncState2.lastSync?.at, '增量后 sync-state 历史/时间更新');
   const baseline2 = readJsonFile(path.join(firstWs, 'sync', 'baseline.openapi.json'));
   check(!baseline2.paths['/orders/stream'] && !!baseline2.paths['/orders/count'], '增量后基线更新为新 spec');
+  // serverId fixup：首次导入后自动绑定；已绑定后跳过
+  check(mock1.calls.some((c) => c[0] === 'endpoint' && c[1] === 'get'), '首次同步探测 endpoint serverId（一次 get 零成本探测）');
+  check(Object.values(mock1.endpoints).every((e) => e.serverId === 'default'), '首次同步自动绑定 endpoint 服务 default（修复运行时 http:///path）');
+  check(r.out.includes('绑定服务') === false, '已绑定后增量同步跳过 serverId fixup（探测即返回）');
 
   console.log('\n[9] sync-apifox 损坏状态保护');
   const corruptWs = copySample('sync-corrupt');
@@ -291,6 +295,148 @@ try {
   check(r.status === 1 && r.out.includes('同步状态文件损坏'), '损坏的 sync-state.json 直接报错而不是当作首次同步');
   check(fs.readFileSync(corruptStateFile, 'utf8') === '{not valid json', '损坏状态文件未被覆盖');
   check(!fs.existsSync(corruptMockState), '状态损坏时未调用 Apifox CLI');
+
+  /* ---------- 10. 差分格式：exclusionDefaults + 字段继承 ---------- */
+  console.log('\n[10] 差分格式（exclusionDefaults + 字段继承）');
+  const diffWs = copySample('diff-format');
+  r = run('build-openapi.mjs', [diffWs]);
+  check(r.status === 0, '差分测试准备：绝对式 build 成功');
+  const absSpecText = fs.readFileSync(path.join(diffWs, 'spec', 'openapi.json'), 'utf8');
+  const diffFaFile = path.join(diffWs, 'analysis', 'field-analysis.json');
+  const diffFa = readJsonFile(diffFaFile);
+  diffFa.exclusionDefaults = {
+    _global: [
+      { name: 'createTime', reason: '服务端统一填充，非客户端输入', category: 'server-managed', evidence: ['AuthServiceImpl.register:58'] },
+      { name: 'updateTime', reason: '服务端统一填充，非客户端输入', category: 'server-managed', evidence: ['OrderServiceImpl.create:48'] }
+    ],
+    RegisterRequest: [
+      { name: 'inviteCode', reason: '注册接口当前不读取邀请码', category: 'not-used-in-operation', evidence: ['AuthServiceImpl.register:41'] },
+      { name: 'deleted', reason: '内部软删标记，由服务端维护', category: 'internal', evidence: ['RegisterRequest.java:22'] }
+    ],
+    AddressDto: [
+      { name: 'internalCode', reason: '内部编码，接口不接收', category: 'internal', evidence: ['AddressDto.java:12'] }
+    ]
+  };
+  const stripField = (f) => {
+    const out = { name: f.name, required: f.required };
+    if (f.description) out.description = f.description;
+    if (f.example !== undefined) out.example = f.example;
+    if (f.constraints) out.constraints = f.constraints;
+    if (f.model) out.model = f.model;
+    if (Array.isArray(f.fields)) out.fields = f.fields.map(stripField);
+    if (Array.isArray(f.excluded)) out.excluded = []; // 全部由默认排除接管
+    return out;
+  };
+  for (const op of diffFa.operations) {
+    if (!op.model) continue;
+    op.fields = op.fields.map(stripField);
+    op.excluded = []; // 全部由默认排除接管
+  }
+  writeJsonFile(diffFaFile, diffFa);
+  r = run('validate.mjs', [diffWs]);
+  check(r.status === 0, '差分格式校验通过（样板排除全走 exclusionDefaults）');
+  r = run('build-openapi.mjs', [diffWs]);
+  check(r.status === 0, '差分格式 build 退出码 0');
+  const diffSpecText = fs.readFileSync(path.join(diffWs, 'spec', 'openapi.json'), 'utf8');
+  check(diffSpecText === absSpecText, '差分与绝对式编译产物逐字节一致（type/nullable 继承无损）');
+  // 逃生舱：默认排除的字段被本操作 include（include 优先于默认排除）
+  const escFa = readJsonFile(diffFaFile);
+  escFa.operations.find((o) => o.operation === 'POST /orders').fields.push({ name: 'updateTime', required: false, description: '例外：本操作允许指定更新时间', example: '2026-01-01T00:00:00Z' });
+  writeJsonFile(diffFaFile, escFa);
+  r = run('validate.mjs', [diffWs]);
+  check(r.status === 0, '逃生舱：默认排除的字段写进 fields 即 include，不报冲突');
+  r = run('build-openapi.mjs', [diffWs]);
+  const escSpec = readJsonFile(path.join(diffWs, 'spec', 'openapi.json'));
+  check(escSpec.paths['/orders'].post.requestBody.content['application/json'].schema.properties.updateTime !== undefined, '逃生舱字段进入编译产物');
+  // 负例：差分格式下漏裁决仍被抓（不在 fields/excluded/defaults 任何一处）
+  const diffBadWs = copySample('diff-bad');
+  let rdb = run('build-openapi.mjs', [diffBadWs]);
+  const dbFaFile = path.join(diffBadWs, 'analysis', 'field-analysis.json');
+  const dbFa = readJsonFile(dbFaFile);
+  dbFa.exclusionDefaults = { _global: [{ name: 'createTime', reason: '服务端统一填充', category: 'server-managed', evidence: ['AuthServiceImpl.register:58'] }] };
+  const dbOrders = dbFa.operations.find((o) => o.operation === 'POST /orders');
+  dbOrders.fields = dbOrders.fields.filter((f) => f.name !== 'remark'); // remark 不在任何排除声明里
+  dbOrders.excluded = dbOrders.excluded.filter((e) => e.name !== 'updateTime'); // updateTime 也脱离裁决
+  writeJsonFile(dbFaFile, dbFa);
+  rdb = run('validate.mjs', [diffBadWs]);
+  check(rdb.status === 1, '差分格式漏裁决退出码 1');
+  check(rdb.out.includes('remark 没有被裁决') && rdb.out.includes('必须出现在 fields / excluded / exclusionDefaults'), '错误信息指出 remark/updateTime 未被裁决并提示三个通道');
+
+  /* ---------- 11. 渲染器 gen-case-payloads / gen-scenario-payloads ---------- */
+  console.log('\n[11] 渲染器（design → payload，判断归 design、渲染归脚本）');
+  const genWs = copySample('gen');
+  writeJsonFile(path.join(genWs, 'spec', 'endpoint-map.json'), {
+    'POST /auth/register': 2001, 'POST /orders': 2002, 'GET /orders/{id}': 2003, 'GET /orders/stream': 2004,
+  });
+  const genTestsFile = path.join(genWs, 'tests', 'design.json');
+  const genTests = readJsonFile(genTestsFile);
+  genTests.scripts = { 'login-shop': "pm.variables.set('shop_token', 'fixture-token');" };
+  genTests.testCases.find((c) => c.id === 'create-order-ok').preScript = 'login-shop';
+  genTests.testCases.find((c) => c.id === 'register-ok').raw = { postProcessors: [{ id: 'raw.delay.0', type: 'delay', data: 100, defaultEnable: true, enable: true }] };
+  writeJsonFile(genTestsFile, genTests);
+  const caseOut = path.join(tmp, 'gen-cases');
+  r = run('gen-case-payloads.mjs', [genWs, '--out', caseOut]);
+  check(r.status === 0 && r.out.includes('已生成 3 个'), 'gen-case-payloads 生成 3 个 payload');
+  const regPayload = readJsonFile(path.join(caseOut, 'register-ok.json'));
+  check(regPayload.categoryId === 11 && regPayload.apiDetailId === 2001, 'categoryId/apiDetailId 查表（positive→11、register→2001）');
+  check(regPayload.method === 'post' && regPayload.path === '/auth/register', 'method 小写 + path 快照');
+  check(regPayload.postProcessors[0].type === 'assertion' && regPayload.postProcessors[0].data.subject === 'httpCode' && regPayload.postProcessors[0].data.value === '200', 'expect.httpStatus → 首位 httpCode 断言');
+  const regExtract = regPayload.postProcessors.find((p) => p.type === 'extractor');
+  check(!!regExtract && regExtract.data.variableName === 'token' && regExtract.data.variableType === 'local', 'extract → extractor（local 作用域）');
+  check(regPayload.postProcessors.some((p) => p.type === 'delay' && p.data === 100), 'raw 透传 processor 原样附加');
+  const okPayload = readJsonFile(path.join(caseOut, 'create-order-ok.json'));
+  check(okPayload.preProcessors[0].type === 'customScript' && okPayload.preProcessors[0].data.includes('shop_token'), 'preScript 经 scripts 映射渲染为前置脚本');
+  const secPayload = readJsonFile(path.join(caseOut, 'create-order-no-auth.json'));
+  check(secPayload.categoryId === 14, 'security → categoryId 14');
+  // 响亮失败：分类映射缺失 / 接口不在 endpoint-map
+  const noCatDir = path.join(tmp, 'gen-nocat');
+  fs.cpSync(genWs, noCatDir, { recursive: true });
+  const noCatCfg = readJsonFile(path.join(noCatDir, 'config.json'));
+  delete noCatCfg.apifox.categories;
+  writeJsonFile(path.join(noCatDir, 'config.json'), noCatCfg);
+  r = run('gen-case-payloads.mjs', [noCatDir, '--out', path.join(tmp, 'gen-nocat-out')]);
+  check(r.status === 1 && r.out.includes('categories'), '缺分类映射时响亮失败并提示获取分类 ID');
+  const noMapDir = path.join(tmp, 'gen-nomap');
+  fs.cpSync(genWs, noMapDir, { recursive: true });
+  const noMapTests = readJsonFile(path.join(noMapDir, 'tests', 'design.json'));
+  noMapTests.testCases[0].operation = 'POST /nope';
+  writeJsonFile(path.join(noMapDir, 'tests', 'design.json'), noMapTests);
+  r = run('gen-case-payloads.mjs', [noMapDir, '--out', path.join(tmp, 'gen-nomap-out')]);
+  check(r.status === 1 && r.out.includes('endpoint-map'), '接口不在 endpoint-map 时响亮失败');
+
+  const scenOut = path.join(tmp, 'gen-scenarios');
+  r = run('gen-scenario-payloads.mjs', [genWs, 'scenarios/design.json', '--out', scenOut]);
+  check(r.status === 0, 'gen-scenario-payloads 退出码 0');
+  const scenPayload = readJsonFile(path.join(scenOut, 'scenario-main.json'));
+  check(scenPayload.name === '注册 → 下单 → 查单（动态凭证）' && scenPayload.steps.length === 3, '场景名与 3 步');
+  const s2 = scenPayload.steps[1];
+  check(s2.type === 'http' && s2.bindType === 'API' && s2.httpApiCase.apiDetailId === 2002, '绑定步骤 bindType=API + apiDetailId');
+  check(!!s2.httpApiCase.parameters.header.find((h) => h.name === 'Authorization' && h.value === 'Bearer {{shop_token}}'), 'Authorization 头注入');
+  const s3 = scenPayload.steps[2];
+  check(s3.httpApiCase.parameters.path.some((p) => p.name === 'id' && p.value === '{{order_id}}'), '路径参数 id={{order_id}}');
+  // customHttp 传输：query 并入 URL、路径参数替换、header 保留
+  const chDir = path.join(tmp, 'gen-customhttp');
+  fs.cpSync(genWs, chDir, { recursive: true });
+  const chScenFile = path.join(chDir, 'scenarios', 'design.json');
+  const chScen = readJsonFile(chScenFile);
+  const chStep = chScen.steps.find((s) => s.id === 'get-order');
+  chStep.transport = 'customHttp';
+  chStep.request.query = { fields: 'items' };
+  writeJsonFile(chScenFile, chScen);
+  r = run('gen-scenario-payloads.mjs', [chDir, 'scenarios/design.json', '--out', path.join(tmp, 'gen-ch')]);
+  check(r.status === 0, 'customHttp 渲染退出码 0');
+  const chPayload = readJsonFile(path.join(tmp, 'gen-ch', 'scenario-main.json'));
+  const chHttp = chPayload.steps[2].customHttpRequest;
+  check(chHttp.path === 'http://127.0.0.1:8080/orders/{{order_id}}?fields=items', 'customHttp：query 并入 URL + 路径参数替换');
+  check(chHttp.parameters.query.length === 0 && !!chHttp.parameters.header.find((h) => h.name === 'Authorization'), 'customHttp：query 结构置空、header 保留');
+  // 响亮失败：未知 transport
+  const badTrDir = path.join(tmp, 'gen-badtransport');
+  fs.cpSync(genWs, badTrDir, { recursive: true });
+  const badTrScen = readJsonFile(path.join(badTrDir, 'scenarios', 'design.json'));
+  badTrScen.steps[0].transport = 'weird';
+  writeJsonFile(path.join(badTrDir, 'scenarios', 'design.json'), badTrScen);
+  r = run('gen-scenario-payloads.mjs', [badTrDir, 'scenarios/design.json', '--out', path.join(tmp, 'gen-badtr')]);
+  check(r.status === 1 && r.out.includes('未知 transport'), '未知 transport 响亮失败');
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });
 }

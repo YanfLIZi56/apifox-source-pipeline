@@ -87,6 +87,89 @@ export function nonEmptyStringArray(arr) {
   return Array.isArray(arr) && arr.length > 0 && arr.every((s) => typeof s === 'string' && s.trim().length > 0);
 }
 
+/**
+ * 解析 field-analysis 的差分表示（改进 3）：
+ *   - 操作字段继承 inventory 模型字段属性（type/format/nullable/description←notes/evidence←sourceRef），操作只写例外
+ *   - exclusionDefaults（"_global" 或按模型名）为所有操作提供默认排除；操作级 excluded 只写差异
+ *   - include 优先于默认排除（逃生舱：某个操作确实用到默认排除的字段时，写进 fields 即可）
+ * 返回 { ops: Map<operationKey, {fields, excludedNames}>, defaultIssues: string[] }
+ * 绝对式（老格式）输入同样兼容：显式属性覆盖继承，无 defaults 声明时行为与旧版一致。
+ */
+export function resolveFieldAnalysis(inventory, fieldAnalysis) {
+  const models = (inventory && typeof inventory.models === 'object') ? inventory.models : {};
+  const endpoints = Array.isArray(inventory?.endpoints) ? inventory.endpoints : [];
+  const modelByOp = new Map();
+  for (const ep of endpoints) {
+    if (ep?.requestBody?.model) modelByOp.set(ep.operationKey, ep.requestBody.model);
+  }
+  const defaultsRaw = (fieldAnalysis && typeof fieldAnalysis.exclusionDefaults === 'object') ? fieldAnalysis.exclusionDefaults : {};
+  const defaultIssues = [];
+  const readDefaults = (key) => {
+    const list = defaultsRaw[key];
+    return Array.isArray(list) ? list.filter((e) => e && typeof e === 'object' && typeof e.name === 'string' && e.name) : [];
+  };
+  const globalDefaults = readDefaults('_global');
+  for (const key of Object.keys(defaultsRaw)) {
+    if (key === '_global') continue;
+    if (!models[key]) { defaultIssues.push(`exclusionDefaults: 未知模型键 "${key}"（不在 inventory.models 中）`); continue; }
+    const seen = new Set();
+    for (const e of readDefaults(key)) {
+      if (seen.has(e.name)) defaultIssues.push(`exclusionDefaults.${key}: 字段 ${e.name} 重复`);
+      seen.add(e.name);
+      if (!models[key].fields?.some((f) => f.name === e.name)) defaultIssues.push(`exclusionDefaults.${key}: 字段 ${e.name} 不在模型 ${key} 的字段中`);
+    }
+  }
+  const defaultsFor = (modelName) => {
+    const names = new Set(globalDefaults.map((e) => e.name));
+    for (const e of readDefaults(modelName || '')) names.add(e.name);
+    return names;
+  };
+
+  const inherit = (f, raw) => {
+    const out = { ...f };
+    if (out.type === undefined) out.type = raw ? raw.type : 'string';
+    if (out.format === undefined && raw?.format) out.format = raw.format;
+    if (out.required === undefined) out.required = false;
+    // required 字段缺省不可空（required ⇒ 非空）；可选字段继承模型可空性
+    if (out.nullable === undefined) out.nullable = out.required === true ? false : (raw ? !!raw.nullable : false);
+    if (out.description === undefined) out.description = raw?.notes || '';
+    if (out.example === undefined && raw?.example !== undefined) out.example = raw.example;
+    if (out.model === undefined && raw?.model) out.model = raw.model;
+    if (out.items === undefined && raw?.items) out.items = raw.items;
+    if (out.evidence === undefined && raw?.sourceRef) out.evidence = [raw.sourceRef];
+    return out;
+  };
+  const resolveFields = (fields, modelName) => {
+    if (!Array.isArray(fields)) return [];
+    const model = modelName ? models[modelName] : null;
+    const rawMap = model ? new Map((model.fields || []).map((x) => [x.name, x])) : null;
+    return fields.map((f) => {
+      if (!f || typeof f !== 'object' || !f.name) return f;
+      const raw = rawMap ? (rawMap.get(f.name) || null) : null;
+      const out = inherit(f, raw);
+      if (out.type === 'object' && Array.isArray(f.fields)) out.fields = resolveFields(f.fields, f.model || raw?.model || null);
+      if (out.type === 'array' && f.items && Array.isArray(f.items.fields)) {
+        out.items = { ...f.items, fields: resolveFields(f.items.fields, f.items.model || raw?.items?.model || null) };
+      }
+      return out;
+    });
+  };
+
+  const ops = new Map();
+  for (const op of (Array.isArray(fieldAnalysis?.operations) ? fieldAnalysis.operations : [])) {
+    if (!op || typeof op !== 'object' || !op.operation) continue;
+    const modelName = op.model || modelByOp.get(op.operation) || null;
+    const defNames = defaultsFor(modelName);
+    const opExcludedNames = new Set();
+    for (const e of (Array.isArray(op.excluded) ? op.excluded : [])) {
+      if (e && typeof e === 'object' && typeof e.name === 'string') opExcludedNames.add(e.name);
+    }
+    const excludedNames = new Set([...defNames, ...opExcludedNames]);
+    ops.set(op.operation, { fields: resolveFields(op.fields, modelName), excludedNames, defaultsNames: defNames, opExcludedNames, modelName });
+  }
+  return { ops, defaultIssues, defaultsFor };
+}
+
 export function printErrors(title, errors, warnings = []) {
   if (errors.length) {
     console.log(`\n✗ ${title}：${errors.length} 个错误`);

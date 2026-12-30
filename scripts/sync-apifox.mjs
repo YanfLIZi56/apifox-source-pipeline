@@ -139,6 +139,32 @@ function refreshEndpointMap() {
   return map;
 }
 
+/* ================= endpoint serverId 绑定（导入后 serverId 为空 → 运行时 baseUrl 解析为 http:///path） =================
+ * OpenAPI 导入可能让 endpoint 的 serverId 为空串，Apifox 运行器解析不到环境 baseUrl（表现为请求地址 http:///path）。
+ * 探测一个接口：serverId 已非空则跳过（零额外成本）；为空串才批量绑定项目默认服务（机械 fixup，无判断）。 */
+function bindEndpointServers(map) {
+  const keys = Object.keys(map || {});
+  if (!keys.length) return;
+  const g = af(['endpoint', 'get', String(map[keys[0]])]);
+  const gj = parseLooseJson(g.stdout);
+  const serverId = gj?.data?.serverId;
+  if (serverId === undefined || String(serverId) !== '') return; // 已绑定（或 CLI 不返回该字段）
+  const ps = spawnCli(['project', 'settings', 'get', '--project', PROJECT]);
+  const psJson = parseLooseJson(ps.stdout);
+  const servers = psJson?.data?.servers || [];
+  const target = (servers.find((s) => s && s.id === 'default') || servers[0] || {}).id;
+  if (!target) { console.log('endpoint serverId 绑定跳过：项目没有可用的服务定义'); return; }
+  const bindFile = path.join(SYNC_DIR, 'server-bind.json');
+  writeJson(bindFile, { serverId: String(target) });
+  let ok = 0, fail = 0;
+  for (const key of keys) {
+    const r = af(['endpoint', 'update', String(map[key]), '--file', bindFile]);
+    const j = parseLooseJson(r.stdout);
+    if (j?.success) ok++; else { fail++; console.log(`  ! 绑定服务失败 ${key} (id=${map[key]})`); }
+  }
+  console.log(`已为 ${ok}/${keys.length} 个接口绑定服务 "${target}"（修复运行时 baseUrl 为空的问题）${fail ? `，失败 ${fail} 个需手动处理` : ''}`);
+}
+
 /* ================= Git 信息 ================= */
 function git(args) {
   const r = spawnSync('git', ['-C', REPO_ROOT, ...args], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
@@ -323,6 +349,7 @@ async function firstRun() {
   console.log('导入成功:', j.agentHints?.summary || 'ok');
   syncEnvironment();
   const map = refreshEndpointMap();
+  bindEndpointServers(map);
   const gitInfo = getGitInfo(null);
   const at = nowIso();
   const next = saveBaselineAndState({ state: { history: [] }, spec, gitInfo, mode: 'full', at, counts: { added: Object.keys(map).length, modified: 0, removed: 0, breaking: 0 } });
@@ -373,6 +400,7 @@ function applyDelta({ state, plan, candidate }) {
   // 每次增量写入后也校准一次环境 baseUrls（首次同步时若失败/模块变化，可在后续同步自动补齐）
   syncEnvironment();
   const map = refreshEndpointMap();
+  bindEndpointServers(map);
   const at = nowIso();
   const next = saveBaselineAndState({
     state, spec: candidate, gitInfo: git, mode: 'incremental', at,

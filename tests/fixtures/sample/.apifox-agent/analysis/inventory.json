@@ -8,34 +8,34 @@
     "RegisterRequest": {
       "source": "src/main/java/com/example/user/RegisterRequest.java",
       "fields": [
-        { "name": "phone", "type": "string", "nullable": false },
-        { "name": "password", "type": "string", "nullable": false },
-        { "name": "nickname", "type": "string", "nullable": true },
-        { "name": "captcha", "type": "string", "nullable": false },
-        { "name": "inviteCode", "type": "string", "nullable": true },
-        { "name": "createTime", "type": "string", "nullable": true },
-        { "name": "deleted", "type": "integer", "nullable": false }
+        { "name": "phone", "type": "string", "nullable": false, "sourceRef": "RegisterRequest.java:8" },
+        { "name": "password", "type": "string", "nullable": false, "sourceRef": "RegisterRequest.java:12" },
+        { "name": "nickname", "type": "string", "nullable": true, "sourceRef": "RegisterRequest.java:16" },
+        { "name": "captcha", "type": "string", "nullable": false, "sourceRef": "RegisterRequest.java:20" },
+        { "name": "inviteCode", "type": "string", "nullable": true, "sourceRef": "RegisterRequest.java:24" },
+        { "name": "createTime", "type": "string", "nullable": true, "sourceRef": "RegisterRequest.java:28" },
+        { "name": "deleted", "type": "integer", "nullable": false, "sourceRef": "RegisterRequest.java:22" }
       ]
     },
     "AddressDto": {
       "source": "src/main/java/com/example/order/AddressDto.java",
       "fields": [
-        { "name": "province", "type": "string", "nullable": false },
-        { "name": "city", "type": "string", "nullable": false },
-        { "name": "detail", "type": "string", "nullable": false },
-        { "name": "internalCode", "type": "string", "nullable": true },
-        { "name": "createTime", "type": "string", "nullable": true }
+        { "name": "province", "type": "string", "nullable": false, "sourceRef": "AddressDto.java:8" },
+        { "name": "city", "type": "string", "nullable": false, "sourceRef": "AddressDto.java:9" },
+        { "name": "detail", "type": "string", "nullable": false, "sourceRef": "AddressDto.java:10" },
+        { "name": "internalCode", "type": "string", "nullable": true, "sourceRef": "AddressDto.java:12" },
+        { "name": "createTime", "type": "string", "nullable": true, "sourceRef": "AddressDto.java:14" }
       ]
     },
     "OrderCreateDto": {
       "source": "src/main/java/com/example/order/OrderCreateDto.java",
       "fields": [
-        { "name": "productId", "type": "integer", "nullable": false },
-        { "name": "quantity", "type": "integer", "nullable": false },
-        { "name": "address", "type": "object", "model": "AddressDto", "nullable": false },
-        { "name": "remark", "type": "string", "nullable": true },
-        { "name": "createTime", "type": "string", "nullable": true },
-        { "name": "updateTime", "type": "string", "nullable": true }
+        { "name": "productId", "type": "integer", "nullable": false, "sourceRef": "OrderCreateDto.java:8" },
+        { "name": "quantity", "type": "integer", "nullable": false, "sourceRef": "OrderCreateDto.java:12" },
+        { "name": "address", "type": "object", "model": "AddressDto", "nullable": false, "sourceRef": "OrderCreateDto.java:16" },
+        { "name": "remark", "type": "string", "nullable": true, "sourceRef": "OrderCreateDto.java:20" },
+        { "name": "createTime", "type": "string", "nullable": true, "sourceRef": "OrderCreateDto.java:24" },
+        { "name": "updateTime", "type": "string", "nullable": true, "sourceRef": "OrderCreateDto.java:28" }
       ]
     }
   },

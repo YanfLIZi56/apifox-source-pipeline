@@ -8,6 +8,53 @@
 - 源码：Controller → Service/ServiceImpl → Mapper/Mapper.xml/SQL → Entity/数据库 DDL → DTO 字段注释/校验注解/序列化注解
 - `analysis/auth-analysis.json`（判断某字段是否其实来自 token 而不是 body）
 
+## 先扫 DDL，再标必填（MyBatis/生成式代码必做）
+
+源码层没有 `@Valid` 不代表字段随便缺：**DDL 的 NOT NULL 无默认值列是硬约束**，缺失时服务端直接 500 SQL 错误（且错误信息暴露表结构）。Phase 2 开始时先扫一遍建表 SQL（`sql/*.sql`、flyway/liquibase 脚本、或问用户要 DDL）：
+
+- `NOT NULL` 且无 `DEFAULT` 的列 → 该字段在写入接口标 `required: true`，description 注明「DDL 必填，缺失时服务端报错」；
+- DDL `COMMENT` 里的枚举说明（如 `level int NOT NULL COMMENT '1=国家级, 2=省部级'`）→ 直接写进 `constraints.ddlEnum` 与 description，不要自己编枚举；
+- 这一步能避免"到 Phase 5 跑测试才发现必填、多走两轮返工循环"。
+
+真实教训：RuoYi 项目的 `papers.level`、`projects.status` 等字段源码无任何校验，靠 DB 兜底——测试期才发现，多走了 排查→改分析→重编译→增量同步→改用例→重跑 两轮。
+
+## 差分写法（省 token 的正确姿势）
+
+同构 CRUD 的字段分析高度重复（12 个操作 × 相同的样板排除）。field-analysis 支持差分表示，`validate.mjs` 校验解析后的视图、`build-openapi.mjs` 按解析视图渲染，与绝对式产物逐字节等价：
+
+- **字段继承**：操作 `fields` 里只写 `name` + 业务差异（`required/description/example/constraints/enum`）；`type/format/nullable/evidence` 省略时从 `inventory.models` 同名字段继承（`description ← notes`、`evidence ← sourceRef`；**required ⇒ nullable false**，可选字段才继承模型可空性）。无模型可继承的操作（如 multipart 上传）仍需显式全属性。
+- **默认排除 `exclusionDefaults`**：BaseEntity 样板（`createTime/updateTime/params/ids`）声明一次全局生效；模型特有的样板排除按模型名声明；操作级 `excluded` 只写差异条目。
+- **逃生舱**：默认排除的字段若某操作确实要用（如 PUT 的 `id`），写进该操作 `fields` 即可——include 优先于默认排除。
+
+```jsonc
+// 差分示例：POST /achieve/papers 的 fields 只剩业务判断
+{
+  "exclusionDefaults": {
+    "_global": [
+      { "name": "createTime", "reason": "服务端统一填充", "category": "server-managed", "evidence": ["各 ServiceImpl setCreateTime"] },
+      { "name": "params", "reason": "BaseEntity 查询容器", "category": "internal", "evidence": ["BaseEntity.java:46-48"] }
+    ],
+    "Papers": [
+      { "name": "userName", "reason": "联表展示字段，SQL 不读取", "category": "not-used-in-operation", "evidence": ["PapersMapper.xml:46-92"] }
+    ]
+  },
+  "operations": [
+    {
+      "operation": "POST /achieve/papers", "model": "Papers",
+      "fields": [
+        { "name": "title", "required": true, "description": "论文题目（业务必填：服务端无校验）" },
+        { "name": "userId", "required": true, "description": "第一作者用户 id（列表按其隔离）" },
+        { "name": "level", "required": true, "constraints": { "ddlEnum": "1=国家级, 2=省级" }, "description": "DDL 必填" },
+        { "name": "publishDate", "example": "2026-05-01" }
+      ],
+      "excluded": []
+    }
+  ]
+}
+```
+
+每条仍然必须有证据（继承的 `sourceRef` 或显式 `evidence`），零"无证据结论"的红线不变。
+
 ## 每个带请求体的接口都要做
 
 1. 从 `inventory.endpoints` 列出所有 `requestBody != null` 的 operation（含不同接口复用同一 DTO 的情况，每个都要单独裁决）。
@@ -27,7 +74,7 @@
    - Controller/Service 显式判空并抛异常；`Objects.requireNonNull`；`Assert.hasText`；Pydantic `Field(...)` / `Annotated[..., ...]`；Nest `class-validator`；Gin `binding:"required"`；
    - 基本类型（`int/long/boolean` 等）不能为 null；包装类型（`Integer/Long/Boolean`）默认可空，除非有校验/业务判空；
    - 缺省值：DTO/Service 给默认值且业务允许不传 → 不一定必填；
-   - 唯一约束/数据库非空只在确实由该接口写入且缺失会失败时才标必填；
+   - 唯一约束/数据库非空只在确实由该接口写入且缺失会失败时才标必填（先扫 DDL，见上方「先扫 DDL，再标必填」一节）；
    - 更新接口（PATCH/PUT）可能"传了才改"，字段通常非必填。
 5. **可空 `nullable`**：字段值是否允许显式 `null`（注意与"必填"区分：必填字段通常不可空；可选字段可能不可为 null 只是可省略）。依据：包装类型、`@Nullable`、`required=false`、业务判空分支、Pydantic `Optional[...]`、TS `?`、Go 指针类型；不确定写 `nullable: true` 并在 `notes` 说明或提问。
 6. **嵌套对象 / 数组对象**：递归给出 `fields` 与 `excluded`；例如 `OrderCreateDto.address: AddressDto` 需要把 `AddressDto` 也按 Interface 裁剪（去掉 `internalCode`、`createTime`）。数组 `items: { type: "object", model: "X", fields: [...], excluded: [...] }`。父类/继承字段也要出现在模型或子字段分析中。

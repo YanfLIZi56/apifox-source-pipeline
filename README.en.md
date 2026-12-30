@@ -11,19 +11,24 @@ An agent skill that turns source code into precise, field-level Apifox API docum
 AI coding agents (OpenCode, Claude Code, Codex-compatible agents that load `SKILL.md`) read your codebase, reason about APIs, and produce:
 
 - **Field-level API docs in Apifox**: request bodies are analyzed **per operation** — only fields actually used by that endpoint are included, with type, `required`, `nullable`, constraints, examples, and `file:line` evidence. Nested objects are pruned recursively.
+- **Token-friendly differential mechanisms**: structurally-similar modules are read via a representative-exemplar + similarity-gate strategy (verify similarity cheaply, never assume it); analysis artifacts support a differential form (per-operation fields inherit model definitions; boilerplate exclusions are declared once via `exclusionDefaults`) — the validator checks the resolved view and the compiled OpenAPI is byte-identical to the absolute form.
+- **Layered descriptions**: evidence stays in workspace artifacts, project-level conventions are written once, endpoint/field descriptions carry only non-obvious business behavior (see `references/description-style.md`) — no framework noise in exported docs.
 - **Source-verified auth discovery**: no hard-coded `data.access_token` or `Authorization: Bearer`. The agent reads token issuing code (body field / `Set-Cookie` / response header) and the guard code (interceptor, filter, security chain, middleware, FastAPI dependency, Nest guard...) to learn where credentials live and how protected endpoints consume them; an optional positive probe validates the assumption on a test environment.
+- **DDL-first required fields**: for MyBatis/generated CRUD code, `NOT NULL` columns without defaults are hard requirements — the DDL is scanned before marking any field optional.
 - **Single-endpoint test cases**: business-driven positive / negative / boundary / security (IDOR, privilege escalation) / idempotency / state-transition tests, created and run in Apifox.
-- **Multi-step scenarios**: login → extract token to variables → inject credentials per `auth-analysis` → pass ids across steps → cleanup.
-- **Incremental doc sync**: the first sync imports everything and records `firstSync` (time + Git commit + OpenAPI baseline); later syncs use Git history + contract diff, print a change report (breaking/compatible, impacted tests/scenarios), ask for confirmation, then import only changed operations and delete removed endpoints by id.
-- **Pitfall playbook**: Apifox AI write permissions / AI branches, module-scoped baseUrl `http:///`, noisy CLI output, dropped headers on API-bound scenario steps, Apifox IDEA plugin flattening DTOs, etc.
+- **Multi-step scenarios**: login → extract token to variables → inject credentials per `auth-analysis` → pass ids across steps → cleanup; endpoints whose query params contain characters the CLI fails to URL-encode (e.g. RuoYi's `params[beginXxx]`) can be declared as `customHttp` steps.
+- **Incremental doc sync**: the first sync imports everything and records `firstSync` (time + Git commit + OpenAPI baseline); later syncs use Git history + contract diff, print a change report (breaking/compatible, impacted tests/scenarios), ask for confirmation, then import only changed operations and delete removed endpoints by id; environment baseUrls and endpoint serverId are auto-aligned after import.
+- **Pitfall playbook**: Apifox AI write permissions / AI branches, module-scoped baseUrl `http:///`, empty endpoint serverId, CLI sending unencoded bracket params, Windows console encoding traps, etc.
 - **Multi-language guidance**: Spring Boot, FastAPI, NestJS/Express, Go Gin, etc. The agent reads code directly — no fixed scanner.
-- **Zero-dependency helper scripts**: artifact validator, OpenAPI compiler, semantic diff, sync gate.
+- **Zero-dependency helper scripts**: artifact validator, OpenAPI compiler, semantic diff, sync gate, and design→payload renderers for test cases & scenarios.
 
 ## How it works
 
-- **Agent**: reads source and call chain, decides which DTO fields each endpoint needs (`required` / `nullable` / excluded), discovers auth mechanics, designs tests & scenarios, triages failures, asks the user when needed.
-- **Generic scripts** (`scripts/`): validate artifacts & cross-references, compile analysis JSON to OpenAPI 3.0, diff OpenAPI contracts, manage first/incremental sync state and confirmation gates. No project-specific constants.
-- **Existing Apifox skills** (optional): CLI details and resource write rules stay in official `apifox-*` skills; `references/apifox-cli-map.md` is a fallback map.
+- **Agent**: reads source and call chain, decides which DTO fields each endpoint needs (`required` / `nullable` / excluded), discovers auth mechanics, designs tests & scenarios (all judgment lives in `design.json`), triages failures, asks the user when needed.
+- **Generic scripts** (`scripts/`): validate artifacts & cross-references, resolve differential analysis into a full view, compile analysis JSON to OpenAPI 3.0, diff OpenAPI contracts, manage first/incremental sync state and confirmation gates, and render design files into Apifox payloads. Renderers make zero write decisions — unknown structures fail loudly with the offending entry printed. No project-specific constants.
+- **Existing Apifox skills** (optional): CLI details and resource write rules stay in official `apifox-*` skills; `references/apifox-cli-map.md` is a fallback map, `references/cli-schema-cheatsheet.md` a condensed payload reference.
+
+Token discipline throughout: read differentially (exemplar first, then targeted scans through a similarity gate), dump large CLI output to disk and grep key lines instead of reloading it into context, keep descriptions to non-obvious facts.
 
 ## Install
 
@@ -55,6 +60,8 @@ node scripts/build-openapi.mjs .apifox-agent
 node scripts/openapi-diff.mjs old.json new.json --json
 node scripts/sync-apifox.mjs .apifox-agent --plan-only
 node scripts/sync-apifox.mjs .apifox-agent --yes
+node scripts/gen-case-payloads.mjs .apifox-agent        # tests/design.json -> test-case-create payloads
+node scripts/gen-scenario-payloads.mjs .apifox-agent     # scenario designs -> test-scenario-update payloads
 ```
 
 See [README.md](README.md) (Chinese, primary) and `SKILL.md` for the full workflow, references, and schemas.

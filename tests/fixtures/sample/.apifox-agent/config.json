@@ -11,7 +11,8 @@
     "environmentId": null,
     "branch": null,
     "baseUrl": "http://127.0.0.1:8080",
-    "writeMode": "direct"
+    "writeMode": "direct",
+    "categories": { "positive": 11, "negative": 12, "boundary": 13, "security": 14, "other": 15 }
   },
   "openapi": {
     "title": "Shop Demo API",

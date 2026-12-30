@@ -13,7 +13,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { parseArgs, readJson, writeJson, printErrors } from './lib/common.mjs';
+import { parseArgs, readJson, writeJson, printErrors, resolveFieldAnalysis } from './lib/common.mjs';
 import { validateWorkspace } from './validate.mjs';
 
 const CONSTRAINT_KEYS = ['minLength', 'maxLength', 'pattern', 'minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'multipleOf', 'minItems', 'maxItems', 'uniqueItems', 'default'];
@@ -96,9 +96,10 @@ function authParamFor(scheme) {
   const varName = issueItems[0]?.variable || `${scheme.id}_token`;
   // schema 里 credential.valueTemplate 是显式写法；未提供时再按 prefix + 首个签发变量回退
   const valueTemplate = cred.valueTemplate || `${cred.prefix || ''}{{${varName}}}`;
+  // 描述规范：只写消费者需要知道的使用格式；校验实现等证据留在 auth-analysis 工作区产物
   return {
     name: cred.name, in: cred.in, required: true,
-    description: `鉴权凭证（auth scheme: ${scheme.id}；格式：${valueTemplate}；校验实现：${scheme.guard?.impl || '见 auth-analysis'}）`,
+    description: `鉴权凭证，格式：${valueTemplate}`,
     schema: { type: 'string', example: valueTemplate },
   };
 }
@@ -116,12 +117,14 @@ export function buildOpenApi(workspaceDir) {
   const defaultEnvelopeSchema = envelope.schema || { type: 'object', properties: { code: { type: 'integer' }, message: { type: 'string' }, data: { nullable: true } }, required: ['code', 'message'] };
   const schemes = new Map((auth.schemes || []).map((s) => [s.id, s]));
   const faMap = new Map((fieldAnalysis.operations || []).map((o) => [o.operation, o]));
+  const faResolved = resolveFieldAnalysis(inventory, fieldAnalysis);
 
   const securitySchemes = {};
   for (const sc of auth.schemes || []) {
     const cred = sc.guard?.credential;
     if (!cred) continue;
-    const desc = `${sc.name || sc.id}（校验：${sc.guard?.impl || '见 auth-analysis'}）`;
+    // 描述只保留方案名；校验实现细节属于工作区证据（auth-analysis.json），不进接口文档
+    const desc = sc.name || sc.id;
     if (cred.in === 'header' && /^bearer\s*$/i.test(String(cred.prefix || ''))) securitySchemes[sc.id] = { type: 'http', scheme: 'bearer', description: desc };
     else securitySchemes[sc.id] = { type: 'apiKey', in: cred.in, name: cred.name, description: desc };
   }
@@ -165,7 +168,8 @@ export function buildOpenApi(workspaceDir) {
     const operation = {
       tags: ep.tag ? [ep.tag] : [],
       summary: ep.summary || `${ep.method} ${ep.path}`,
-      ...(ep.description ? { description: ep.description } : (ep.sourceRefs?.length ? { description: `源码位置：${ep.sourceRefs.join('；')}` } : {})),
+      // 描述规范：endpoint.description 只承载业务语义；sourceRefs 属于工作区证据，不导出到文档
+      ...(ep.description ? { description: ep.description } : {}),
       operationId: unique,
       ...(parameters.length ? { parameters } : {}),
       ...(sc ? { security: [{ [ep.authSchemeId]: [] }] } : {}),
@@ -174,8 +178,9 @@ export function buildOpenApi(workspaceDir) {
 
     if (ep.requestBody) {
       const fa = faMap.get(ep.operationKey);
+      const resolved = faResolved.ops.get(ep.operationKey);
       const contentType = fa?.contentType || ep.requestBody.contentType || 'application/json';
-      const fields = fa?.fields || [];
+      const fields = resolved?.fields || [];
       const media = { schema: renderObject(fields), example: buildExample(fields) };
       if (fa?.description) media.description = fa.description;
       operation.requestBody = { required: ep.requestBody.required !== false, content: { [contentType]: media } };

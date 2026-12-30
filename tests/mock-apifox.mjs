@@ -73,6 +73,25 @@ if (cmd === '--version') {
     delete st.endpoints[entry[0]];
     done({ success: true, data: { id } });
   }
+} else if (cmd === 'endpoint' && sub === 'get') {
+  const id = args[2];
+  const ep = Object.values(st.endpoints).find((e) => e.id === id);
+  if (!ep) done({ success: false, error: { message: `mock endpoint not found: ${id}` } });
+  else done({ success: true, data: { id: ep.id, method: ep.method, path: ep.path, serverId: ep.serverId || '' } });
+} else if (cmd === 'endpoint' && sub === 'update') {
+  const id = args[2];
+  const ep = Object.values(st.endpoints).find((e) => e.id === id);
+  if (!ep) {
+    done({ success: false, error: { message: `mock endpoint not found: ${id}` } });
+  } else {
+    try {
+      const payload = JSON.parse(fs.readFileSync(opt('--file'), 'utf8'));
+      if (payload.serverId !== undefined) ep.serverId = payload.serverId;
+      done({ success: true, data: { id } });
+    } catch {
+      done({ success: false, error: { message: 'mock endpoint update payload invalid' } });
+    }
+  }
 } else if (cmd === 'project' && sub === 'settings' && args[2] === 'get') {
   done({
     success: true,

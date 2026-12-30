@@ -39,20 +39,22 @@
 - 场景需要可重复执行：唯一手机号/随机后缀、删除创建的数据、测试环境夹具重置；每次执行前确认环境可用。
 - SSE/流式或依赖大模型生成的步骤不放进自动断言场景，或明确只断连接/首包；无须强塞。
 
-## 4. 写入 Apifox
+## 写入 Apifox
 
-按已有 `apifox-test-scenario` skill 的规则：
+按已有 `apifox-test-scenario` skill 的规则，判断归 design、渲染归脚本：
 
-1. 字段层设计落盘到 `scenarios/design.json`，先跑 `node <skill>/scripts/validate.mjs .apifox-agent`（校验变量先后与鉴权注入是否符合 `auth-analysis`）。
-2. `test-scenario create --project <id> [--branch ...] --name ... --folder-id ... --priority ...` 创建元数据；再用 `test-scenario update <id> --file out-scenario-update.json` 写步骤。
-3. `out-scenario-update.json`（`test-scenario-update` schema）每步：
-   - `id`: `step-1`… `number` 从 1 递增；`name`；`type: "http"`；`bindType: "API"`；`syncMode: "MANUAL"`；
-   - `httpApiCase`: `{ apiDetailId (来自 spec/endpoint-map.json), projectId, name, parameters: { path/query/header/cookie }, requestBody: {type:"application/json", data:"<JSON字符串>"} 或 {type:"none"}, postProcessors: [断言/提取器] }`；
-   - 提取器 processor：`{type:"extractor", data:{variableName, variableType:"globals|local", subject:"responseJson|responseHeader|responseCookie", expression}, enable:true, defaultEnable:true}`；
-   - 断言 processor：`{type:"assertion", data:{name, subject:"httpCode|responseJson|...", comparison, value, path}, enable:true, defaultEnable:true}`。
-   - 写入前 `apifox cli-schema get test-scenario-update` 并 `apifox cli-schema validate test-scenario-update --file ...`；先 `create` 元数据再 `update`（create 不保存 steps）。
+1. 字段层设计落盘到 `scenarios/design.json`（多场景可另存 `design-<名>.json`），先跑 `node <skill>/scripts/validate.mjs .apifox-agent`（校验变量先后与鉴权注入是否符合 `auth-analysis`）。
+2. 渲染器把 design 转成 payload（`test-scenario-update` schema）：
+   ```bash
+   node <skill>/scripts/gen-scenario-payloads.mjs .apifox-agent [scenarios/design.json ...]   # → tmp/test-scenario-update/scenario-<名>.json
+   ```
+   - 默认每个步骤渲染为 `bindType="API" + syncMode="MANUAL"` 绑定接口步骤；`step.transport: "customHttp"` 渲染为临时请求步骤——**何时用 customHttp 是判断，归 design**：绑定步骤会按接口定义自动补发全部 query 参数，若含 CLI 不编码的字符（如 RuoYi 的 `params[beginXxx]` 方括号）会被服务器拒绝（见 pitfalls），此时声明 customHttp（渲染器把 query 并入 URL、替换路径参数）。
+   - 步骤前置脚本同样走顶层 `scripts` 映射 + `step.preScript`（如场景首步生成唯一时间戳 `biz_ts`）。
+   - 逃生舱：`step.raw = { preProcessors/postProcessors }` 原样透传；未知结构响亮失败并打印 offending 步骤。
+3. `apifox test-scenario create --project <id> [--branch ...] --name ... --folder-id <id> --priority <n>` 创建元数据（create 不保存 steps）；再 `apifox test-scenario update <id> --file <渲染产物>` 写步骤。写入前每个文件先 `apifox cli-schema validate test-scenario-update --file ...`。
 4. 运行：`apifox test-scenario run <scenarioId> --project <id> -e <envId> [--branch ...] -r "cli,html,json" --out-dir reports`。
 5. 需要更新已有场景时先 `test-scenario get <id> --with-case-detail` 看清已有步骤结构；同名场景先 list 再 update，避免重复创建。
+
 
 ## 5. 重要细节（来自实际踩坑）
 

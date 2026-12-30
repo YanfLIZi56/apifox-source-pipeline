@@ -12,9 +12,10 @@ node <skill>/scripts/build-openapi.mjs .apifox-agent
 - `build-openapi.mjs` 是通用编译器，**不识别任何具体项目**。映射关系：
   - `config.openapi` → `info`、`servers`、`tags` 描述；
   - `inventory.endpoints` → paths/operations（`operationId`、summary、tag、参数、requestBody 是否存在、security、responses）；
-  - `field-analysis.operations[operation]` → **内联请求体 schema**（按 operation 裁剪后的字段、required、nullable、description、constraints、example）；
-  - `auth-analysis.schemes` → `components.securitySchemes`、每个受保护 operation 的 `security`，并在受保护 operation 的 `parameters` 里补一条显式的凭证参数（Header/Cookie/Query）。这一条很关键：Apifox CLI 在展开场景步骤时会按接口定义重建参数，**接口定义里没有的 Header 会被丢掉**；同时它也让文档本身写清鉴权要求。
+  - `field-analysis.operations[operation]` → **内联请求体 schema**（按 operation 裁剪后的字段、required、nullable、description、constraints、example）。差分式输入（字段继承 + `exclusionDefaults`）由 `resolveFieldAnalysis` 先解析成完整视图再渲染，与绝对式产物逐字节等价；
+  - `auth-analysis.schemes` → `components.securitySchemes`、每个受保护 operation 的 `security`，并在受保护 operation 的 `parameters` 里补一条显式的凭证参数（描述只含使用格式一句，遵循 `description-style.md`）。这一条很关键：Apifox CLI 在展开场景步骤时会按接口定义重建参数，**接口定义里没有的 Header 会被丢掉**；同时它也让文档本身写清鉴权要求。
   - `inventory.endpoints[].responses` 优先作为每个接口的响应；没有时回退到 `config.openapi.responseEnvelope`（HTTP 状态、Content-Type、schema、成功示例）。SSE 接口（`streaming=true`）默认用 `text/event-stream` + `string` schema；需要更精确就在 `inventory.responses` 里写明。
+- **描述风格**：接口/字段描述遵循 `references/description-style.md`（证据留工作区、约定写一次、只写特有行为）；编译器不再把 `sourceRefs` 回填进无描述接口——发现描述空洞应回到 `inventory`/`field-analysis` 补业务行为，而不是补源码位置。
 
 ## 校验与评审
 

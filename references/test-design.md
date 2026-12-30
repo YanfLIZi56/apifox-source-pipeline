@@ -70,10 +70,17 @@
 
 ## 转成 Apifox 并执行
 
-1. 用已有 `apifox-test-case` skill 的规则：先 `apifox cli-schema get test-case-create`，按 schema 生成 payload（`apiDetailId` 来自 `spec/endpoint-map.json`，`categoryId` 来自配置/CLI；`responseId` 可选或取 endpoint responses 的 id），每个 payload 先 `apifox cli-schema validate test-case-create --file ...`。
-2. 同名用例先查再 update/create（先 `test-case list`）；不要重复创建。写入前确认一次。
+1. 渲染器负责机械转换，判断全部留在 design（渲染器不是决策器）：
+   ```bash
+   node <skill>/scripts/gen-case-payloads.mjs .apifox-agent            # tests/design.json → tmp/test-case-create/*.json
+   ```
+   - `categoryId` 从 `config.apifox.categories` 查表——缺哪个分类 ID 脚本会响亮失败并提示先 `apifox test-case category --project <id>`；`apiDetailId` 从 `spec/endpoint-map.json` 查表。
+   - 受保护用例的前置登录等脚本在 design 里声明：顶层 `scripts` 映射 + 用例 `preScript: "<映射键或内联脚本文本>"`——用哪种凭证、怎么取，是判断，归 design。
+   - 逃生舱：用例 `raw: { preProcessors/postProcessors }` 原样透传（脚本不认识的 processor 写这里）；脚本遇到未知结构**响亮失败**并打印 offending 条目，绝不静默降级——修 design 或为该条手写 payload。
+2. 逐个 payload 先 `apifox cli-schema validate test-case-create --file ...`，再 create/update（`apiDetailId`/`categoryId` 已由渲染器填好）。同名用例先查再 update/create（先 `test-case list`）；不要重复创建。写入前确认一次。
 3. 运行：`apifox test-case run <id> --project <id> -e <env> [--branch ...] -r "cli,html,json"`；实际环境区分真实测试环境与本地桩；报告写入 `reports/`。
-4. 失败按 `failure-triage.md` 处理；需要调整断言时说明原因并让用户知道。
+4. 失败按 `references/failure-triage.md` 处理；需要调整断言时说明原因并让用户知道。
+
 
 ## 完成判据
 

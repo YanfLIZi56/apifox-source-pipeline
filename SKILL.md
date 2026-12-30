@@ -27,14 +27,16 @@ Agent 负责读代码与语义判断；`scripts/` 只做校验、编译、diff�
 ## 开始前先读（按当前阶段按需加载）
 
 - 每轮开始：`references/preflight.md`
-- 阶段 1：`references/source-analysis.md`、`references/auth-analysis.md`
-- 阶段 2：`references/dto-field-analysis.md`
-- 阶段 3：`references/openapi-contract.md`
+- 阶段 1：`references/source-analysis.md`（含同构模块差分阅读）、`references/auth-analysis.md`
+- 阶段 2：`references/dto-field-analysis.md`（含 DDL 优先与差分写法）、`references/auth-analysis.md`
+- 阶段 3：`references/openapi-contract.md`、`references/description-style.md`
 - 阶段 4：`references/incremental-sync.md`
-- 阶段 5：`references/test-design.md`、`references/failure-triage.md`
-- 阶段 6：`references/scenario-design.md`
+- 阶段 5：`references/test-design.md`、`references/failure-triage.md`、`references/cli-schema-cheatsheet.md`
+- 阶段 6：`references/scenario-design.md`、`references/cli-schema-cheatsheet.md`
 - 需要本地契约桩时（用户已同意）：`references/local-stub.md`
-- 任何时候：`references/pitfalls.md`、`references/apifox-cli-map.md`
+- 任何时候：`references/pitfalls.md`（含 CLI 已知坑与 Windows 控制台处理）、`references/apifox-cli-map.md`
+
+**token 纪律**（全流程通用）：读的每一页都要付上下文成本——同构模块先差分再深读；CLI 大 JSON 落盘后 grep 关键行，不整段读回；描述遵循 `description-style.md` 的两条判据，不为"显得详细"付 token。
 
 如果环境里有 `apifox-cli`、`apifox-import-export`、`apifox-test-case`、`apifox-test-scenario`、`apifox-test-automation`、`apifox-branch`、`apifox-cli-checkup` 这些 skill，CLI 命令、payload 规范与权限规则以它们为准；没有时用 `references/apifox-cli-map.md` 的兜底说明并优先查 `apifox <cmd> --help` / `cli-schema`。
 
@@ -74,11 +76,12 @@ reports/                      运行结果与收尾报告
 
 ### Phase 2 · 请求体字段裁决 → `analysis/field-analysis.json`
 
-读 `references/dto-field-analysis.md`。对**每个带请求体的接口**（按 operation，不是按类共享）逐字段分析 Controller → Service → Mapper/XML/SQL → Entity/校验注解/序列化注解：
+读 `references/dto-field-analysis.md`。**MyBatis/生成式代码先扫 DDL**（NOT NULL 无默认列 = 硬必填，DDL COMMENT = 枚举说明），再对**每个带请求体的接口**（按 operation，不是按类共享）逐字段分析 Controller → Service → Mapper/XML/SQL → Entity/校验注解/序列化注解：
+- 差分写法省 token：操作 `fields` 只写 `name` + 业务差异，`type/nullable/evidence` 从 inventory 模型继承；样板排除用 `exclusionDefaults`（`_global` 或按模型）声明一次；include 优先于默认排除（逃生舱）。
 - 需要的字段进 `fields`，写 `type`、`format`、`required`、`nullable`、`description`、`example`、`constraints`、`evidence`；
 - 不需要的字段进 `excluded`，写 `reason`、`category`、`evidence`（例如本接口不读、服务端自动填充、内部软删、序列化忽略）；
 - 嵌套对象/数组对象递归写 `fields`/`items.fields` 与对应的 `excluded`；
-- 每个字段必须有证据；不确定的写进 `questions.md`，并给默认假设与 `confidence`，不要猜成事实。
+- 每个字段必须有证据（显式 `evidence` 或可继承的模型 `sourceRef`）；不确定的写进 `questions.md`，并给默认假设与 `confidence`，不要猜成事实。
 完成判据：`node <skill>/scripts/validate.mjs .apifox-agent` 退出码 0；每个模型字段都有 include 或 exclude 去向；零个"无证据"结论。
 
 ### Phase 3 · 编译 OpenAPI 并评审
@@ -113,9 +116,9 @@ node <skill>/scripts/sync-apifox.mjs .apifox-agent --plan-only  # 只分析，�
 ### Phase 5 · 单接口测试用例
 
 读 `references/test-design.md`。按用户圈定的业务范围设计 `tests/design.json`，**结合业务语义**，不要机械地每个接口一条正一条负：按接口复杂度决定正向/负向/边界值/安全性/幂等性/状态流转/数据隔离等数量；每条用例有明确输入、oracle/依据、断言（HTTP + 业务码 + 关键字段）。跳过 SSE、AI 生成、验证码等不确定接口并写清 `skipped.reason`，除非用户提供可验证方案（万能验证码、验证码查询接口、OCR 脚本等）。
-受保护接口按 `auth-analysis` 决定用例的鉴权方式（环境 Token、前置登录、或放进多步场景），不要写死 `userId` 或空 Token。
+受保护接口按 `auth-analysis` 决定用例的鉴权方式（环境 Token、前置登录、或放进多步场景），不要写死 `userId` 或空 Token；前置脚本在 design 里声明（顶层 `scripts` + 用例 `preScript`）。
 必须使用本地桩验证时按 `references/local-stub.md` 生成并在报告里标注"本地桩结果"。
-用已有 `apifox-test-case` skill 的规则把设计转成 `test-case-create` payload（`cli-schema get/validate` → create/update），再执行。失败按 `references/failure-triage.md` 分诊；不要为了让测试变绿而放宽断言，先判断是环境/夹具/用例/契约/代码问题。
+机械转换交给渲染器（`node <skill>/scripts/gen-case-payloads.mjs .apifox-agent`，判断归 design、渲染归脚本；`raw` 逃生舱、未知结构响亮失败），再按 `apifox-test-case` skill 的规则执行：`cli-schema validate` → create/update（同名先 list）→ run。失败按 `references/failure-triage.md` 分诊；不要为了让测试变绿而放宽断言，先判断是环境/夹具/用例/契约/代码问题。
 完成判据：用例已写入 Apifox；运行结果写入 `reports/run-summary.md`；跳过项有原因。
 
 ### Phase 6 · 多步业务场景 + 动态变量
@@ -124,8 +127,9 @@ node <skill>/scripts/sync-apifox.mjs .apifox-agent --plan-only  # 只分析，�
 - 登录/注册等签发步骤按 `issue` 生成提取器：响应体用 `responseJson` + path；`Set-Cookie` 用响应 Cookie（可依赖运行器 Cookie Jar 或提取变量后 `Cookie` 头）；响应头用 `responseHeader`。
 - 受保护步骤按 `guard.credential` 注入：header/cookie/query 的名称、前缀（`Bearer `、`Token ` 或无前缀）来自源码或探测结果；多套鉴权并存时每步绑定各自 scheme 与变量。
 - 步骤间 id 用 `local` 变量，Token 等全局凭证按 `auth-analysis` 用 `globals`；最后做清理步骤。
+- 绑定步骤会按接口定义补发全部 query 参数（方括号参数名会被 CLI 未编码发送，见 pitfalls #29）：这类步骤在 design 里声明 `transport: "customHttp"`。
 - 若探测不可用：基于源码产出设计并标注 confidence；在能跑的环境里先执行一次，若失败按 `failure-triage.md` 的"鉴权判断错误"复查 guard 源码并修正 `auth-analysis`。
-用已有 `apifox-test-scenario` skill 写入（`test-scenario create/update`，`cli-schema validate test-scenario-update`）。执行前确认测试环境就绪；结果与限制写入报告。
+用 `node <skill>/scripts/gen-scenario-payloads.mjs .apifox-agent [design 文件...]` 渲染 payload，再按 `apifox-test-scenario` skill 写入（`test-scenario create` 元数据 → `update --file` 步骤，`cli-schema validate` 先行）。执行前确认测试环境就绪；结果与限制写入报告。
 完成判据：`validate.mjs` 通过（变量先提取后使用、鉴权注入与 `auth-analysis` 一致）；场景已写入；用户知道哪些验证过、哪些仍是源码推断。
 
 ### Phase 7 · 收尾与交接
@@ -148,8 +152,11 @@ node <skill>/scripts/sync-apifox.mjs .apifox-agent --plan-only  # 只分析，�
 node <skill>/scripts/validate.mjs .apifox-agent          # 校验产物 + 交叉引用 + 变量/鉴权一致性
 node <skill>/scripts/build-openapi.mjs .apifox-agent     # 分析产物 -> spec/openapi.json
 node <skill>/scripts/openapi-diff.mjs old.json new.json  # 契约 diff（--json / --fail-on-breaking）
-node <skill>/scripts/sync-apifox.mjs .apifox-agent       # 首次全量 / Git+diff 增量 / 确认门
+node <skill>/scripts/sync-apifox.mjs .apifox-agent       # 首次全量 / Git+diff 增量 / 确认门；导入后自动对齐环境 baseUrls 与 endpoint serverId
 node <skill>/scripts/sync-apifox.mjs .apifox-agent --plan-only --assume-changed
+node <skill>/scripts/gen-case-payloads.mjs .apifox-agent     # tests/design.json -> test-case-create payload（Phase 5 渲染器）
+node <skill>/scripts/gen-scenario-payloads.mjs .apifox-agent [design 文件...]  # 场景 design -> test-scenario-update payload（Phase 6 渲染器）
+node <skill>/tests/selftest.mjs                            # 离线自测（不访问网络/云端）
 ```
 
-脚本无法覆盖的情况看 `references/pitfalls.md`；Apifox CLI 具体命令看 `references/apifox-cli-map.md` 与已有 `apifox-*` skills。
+脚本无法覆盖的情况看 `references/pitfalls.md`；Apifox CLI 具体命令看 `references/apifox-cli-map.md`、payload 速查看 `references/cli-schema-cheatsheet.md` 与已有 `apifox-*` skills。

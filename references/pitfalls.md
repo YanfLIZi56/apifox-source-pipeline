@@ -5,7 +5,9 @@
 1. **写入报 `Automation caller branch required`**
    原因：Apifox 项目没开"外部 AI 编辑权限"，CLI 以自动化身份写主分支被拦。处理：让用户二选一——开启 项目设置 → 功能设置 → 外部 AI 编辑权限 → 直接编辑；或用 AI 分支（`apifox branch create --type ai --name ai/<年月日>-from-<来源分支>-<模块> --from main`，遵守命名规范），写入时所有命令带 `--branch <name>`。不自动创建/不自动合并 AI 分支。AI 分支 24 小时内与来源无差异会被自动归档。
 2. **导入后请求地址变成 `http:///path`**
-   原因：导入 OpenAPI 后 Apifox 给模块生成了模块级 server（`id`/`moduleId` 是数字），环境的 `baseUrls` 只配了 `default`。处理：环境 `baseUrls` 同时给 `default` 和所有模块 server id 配同一个 baseUrl（`sync-apifox.mjs` 在首次导入时会自动同步；手动用 `environment update --file`）。
+   两个根因，各有修法：
+   - 环境级：模块 server（`id`/`moduleId` 是数字）与环境的 `baseUrls` 不匹配 → `sync-apifox.mjs` 首次导入后自动把环境 `baseUrls` 给 `default` 和所有模块 server id 配同一 baseUrl（`syncEnvironment`）。
+   - **接口级（实测）**：OpenAPI 导入后 endpoint 的 `serverId` 为空串，运行器解析不到任何环境 baseUrl → `sync-apifox.mjs` 导入后会探测一个接口，发现 `serverId` 为空就批量绑定项目默认服务（`bindEndpointServers`，一次 get 探测零成本，已绑定则跳过）。手动修法：`apifox endpoint update <id> --file {"serverId":"default"}`。
 3. **`apifox test-suite run` 在分支上 baseUrl 为空/异常**
    已知现象：套件运行取不到模块 baseUrl，单条 `test-case run -e <envId>` / `test-scenario run -e <envId>` 正常。处理：逐条/逐场景运行并汇总结果，别和套件运行器死磕。
 4. **CLI 输出不是纯 JSON / 成功却报错**
@@ -64,3 +66,15 @@
     `sync/sync-state.json` 绑定 projectId/branch；脚本发现不一致会停止。换项目用新工作区或归档旧 `sync/` 再首次全量；不要硬改状态文件里的字段。
 28. **敏感信息**
     不把真实 token、Cookie、密码、密钥、生产数据写进报告/示例/工作区；只记录字段名与来源。探测只对测试环境；不确定项目是否可以上 Apifox 云端时先问用户。
+29. **绑定场景步骤把方括号参数原样发送被服务器 400（实测）**
+    `bindType:"API"` 的步骤由 CLI 按接口定义补发全部 query 参数，`params[beginPublishDate]` 这类含 `[` `]` 的参数名**不做 URL 编码**，Tomcat 默认拒绝 → 400 + HTML 错误页（表现像"接口坏了"，其实是 CLI 编码缺陷）。`parameters.query` 里对该参数标 `enable:false` **不生效**。处理：该步骤在 design 里声明 `transport: "customHttp"`（`gen-scenario-payloads.mjs` 会把 query 直接并入 URL）；接口定义保留这些真实筛选参数，不要为迁就 CLI 删文档。
+30. **customHttp 步骤的 `parameters.query` 结构不可靠（实测）**
+    customHttp 的 header 参数生效、query 参数会被丢弃。处理：查询串写进 `path` URL（渲染器已如此处理），路径参数同样替换进 URL（`/orders/{id}` + `request.path.id` → `/orders/{{order_id}}`）。
+31. **场景运行报「返回数据结构与接口定义不一致：data 应当是 null 类型」**
+    响应 envelope 的 `data` 只写 `nullable: true` 没有 `type` 时，Apifox 会当作 null-only 校验，data 为对象即报不一致。处理：`config.openapi.responseEnvelope.schema.data` 写 `"type": ["object","array","string","null"]`（OpenAPI 3.0 的参数/响应 schema 里 Apifox 接受 type 数组；字段级可空仍用 `nullable: true`）。
+32. **Windows 控制台编码连环坑（实测，一次列全）**
+    - CLI 输出中文乱码：先 `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8` 再执行；
+    - **PS 5.1 把无 BOM 的 UTF-8 按 ANSI/GBK 读**：`Get-Content` → 回写会毁掉中文 JSON/MD（控制字符入文件）。凡是要改写 UTF-8 文件，用 node 脚本或 `[System.IO.File]::WriteAllText(path, text, [System.Text.UTF8Encoding]::new($false))`，不要 PS 管道往返；
+    - `Out-File` 默认写 UTF-16/BOM：`apifox cli-schema validate --file` 会报「Unexpected token '﻿'」——用无 BOM 写入；
+    - `node -e "内联脚本"` 的引号/转义会被 PS 破坏：一律写临时 `.cjs` 脚本文件执行；
+    - CLI 大 JSON 输出落盘后用 node/grep 提取关键字段，不要整段读回上下文（省 token）。
