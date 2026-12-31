@@ -101,17 +101,18 @@ node <skill>/scripts/build-openapi.mjs .apifox-agent
 
 读 `references/incremental-sync.md`。先确认 Apifox 写入权限：
 - 写入被 AI 权限拦截（`Automation caller branch required`）→ 让用户选：开启直接编辑权限，或基于 AI 分支写入；不要默认替用户创建 AI 分支。选择写入 `config.json` 的 `apifox.branch` / `apifox.writeMode`。
-- 首次同步才全量；之后只做增量。统一入口：
+- 首次同步才全量；之后只做增量。**每次增量前做 drift 审计**：脚本对比「云端导出 / 上次快照 / 本次期望」三方，人工修改/冲突的接口跳过并报告（`--force-drift <key>` 放行），中断重跑自动判 already-written 不重复写入；怀疑云端被动过时用 `--drift-check` 只审计不写入。统一入口：
 
 ```bash
 node <skill>/scripts/sync-apifox.mjs .apifox-agent            # 交互式，变更会询问 y/N
-node <skill>/scripts/sync-apifox.mjs .apifox-agent --plan-only  # 只分析，不写入
+node <skill>/scripts/sync-apifox.mjs .apifox-agent --plan-only  # 只分析（含 drift 审计），不写入
+node <skill>/scripts/sync-apifox.mjs .apifox-agent --drift-check  # 全量审计：drifted/仅云端/快照缺失，零写入
 ```
 
-- 脚本能处理的情况（首次全量、Git 提交+diff、确认门、增量 import、删除接口）直接让脚本做；
-- 脚本无法处理或返回确认/错误时（例如输出格式异常、权限受限、非 Git 仓库、用户说没有新提交但改过接口），**回到真实情况**：读 `sync/change-plan.md`、直接调用 `apifox` 命令或查 `git`/源码确认，再向用户提问；不要卡在脚本上。
-- 新增/修改接口用 delta OpenAPI 导入；被删接口按 `endpointId` 调 `endpoint delete`；同步后核对 Apifox `endpoint list` 与期望数量一致。
-完成判据：Apifox 接口与预期一致；`sync/sync-state.json` 已更新；如影响已有用例/场景，向用户报告。
+- 脚本能处理的情况（首次全量、Git 提交+diff、确认门、drift 六态、增量 import、删除接口）直接让脚本做；
+- 脚本无法处理或返回确认/错误时（例如输出格式异常、权限受限、非 Git 仓库、用户说没有新提交但改过接口），**回到真实情况**：读 `sync/change-plan.md` + `sync/drift-report.md`、直接调用 `apifox` 命令或查 `git`/源码确认，再向用户提问；不要卡在脚本上。
+- 新增/修改接口用 delta OpenAPI 导入；被删接口按 `endpointId` 调 `endpoint delete`（被手改过的逐条确认）；同步后核对 Apifox `endpoint list` 与期望数量一致。
+完成判据：Apifox 接口与预期一致；`sync/sync-state.json`（含 `pendingDrift`）与云端快照已更新；如影响已有用例/场景，向用户报告。
 
 ### Phase 5 · 单接口测试用例
 
@@ -154,6 +155,8 @@ node <skill>/scripts/build-openapi.mjs .apifox-agent     # 分析产物 -> spec/
 node <skill>/scripts/openapi-diff.mjs old.json new.json  # 契约 diff（--json / --fail-on-breaking）
 node <skill>/scripts/sync-apifox.mjs .apifox-agent       # 首次全量 / Git+diff 增量 / 确认门；导入后自动对齐环境 baseUrls 与 endpoint serverId
 node <skill>/scripts/sync-apifox.mjs .apifox-agent --plan-only --assume-changed
+node <skill>/scripts/sync-apifox.mjs .apifox-agent --drift-check            # 只审计云端 drift，零写入
+node <skill>/scripts/sync-apifox.mjs .apifox-agent --yes --force-drift "POST /orders"   # 放行人工修改/冲突接口
 node <skill>/scripts/gen-case-payloads.mjs .apifox-agent     # tests/design.json -> test-case-create payload（Phase 5 渲染器）
 node <skill>/scripts/gen-scenario-payloads.mjs .apifox-agent [design 文件...]  # 场景 design -> test-scenario-update payload（Phase 6 渲染器）
 node <skill>/tests/selftest.mjs                            # 离线自测（不访问网络/云端）

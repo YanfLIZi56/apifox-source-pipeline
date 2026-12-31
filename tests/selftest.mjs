@@ -105,8 +105,12 @@ try {
   check(r.out.includes('首次同步') && r.out.includes('--plan-only'), '输出首次同步计划且说明未写入');
   check(!fs.existsSync(path.join(ws, 'sync', 'sync-state.json')), '没有生成 sync/sync-state.json');
 
-  /* ---------- 4b. 非首次 sync --plan-only（离线）：无变化 & 有变化 & 项目不匹配护栏 ---------- */
-  console.log('\n[4b] sync-apifox --plan-only（已有状态，离线）');
+  /* ---------- 4b. 非首次 sync --plan-only（离线 mock）：无变化 & 有变化 & 项目不匹配护栏 ---------- */
+  console.log('\n[4b] sync-apifox --plan-only（已有状态，离线 mock）');
+  const mockScript = path.join(__dirname, 'mock-apifox.mjs');
+  const mockCli = makeMockCli(path.join(tmp, 'mock cli'), mockScript);
+  const statefulMockState = path.join(tmp, 'mock-stateful-state.json');
+  const statefulEnv = { APIFOX_CLI: mockCli, MOCK_APIFOX_STATE: statefulMockState };
   const ws2 = copySample('stateful');
   let r2 = run('build-openapi.mjs', [ws2]);
   check(r2.status === 0 && fs.existsSync(path.join(ws2, 'spec', 'openapi.json')), '非首次测试准备：已生成 spec/openapi.json');
@@ -118,22 +122,23 @@ try {
     lastSync: { at: '2026-01-01T00:00:00Z', commit: null, commitShort: null, subject: null },
     lastSyncCommit: null, baselineOpenapi: 'sync/baseline.openapi.json', history: []
   }, null, 2));
-  r2 = run('sync-apifox.mjs', [ws2, '--plan-only']);
+  r2 = run('sync-apifox.mjs', [ws2, '--plan-only'], statefulEnv);
   check(r2.status === 0 && r2.out.includes('接口变化：新增 0 / 修改 0 / 删除 0'), '无变化的非首次 plan-only 输出 0 变化');
   check(fs.existsSync(path.join(ws2, 'sync', 'change-plan.md')), '生成 sync/change-plan.md');
   // 改一处 spec 触发 diff（只改候选文件，不动 baseline）
   const nextSpec = JSON.parse(fs.readFileSync(path.join(ws2, 'spec', 'openapi.json'), 'utf8'));
   nextSpec.paths['/orders'].post.parameters.push({ name: 'tenantId', in: 'query', required: true, schema: { type: 'string' } });
   fs.writeFileSync(path.join(ws2, 'spec', 'openapi.json'), JSON.stringify(nextSpec, null, 2));
-  r2 = run('sync-apifox.mjs', [ws2, '--plan-only']);
+  r2 = run('sync-apifox.mjs', [ws2, '--plan-only'], statefulEnv);
   check(r2.status === 0 && r2.out.includes('接口变化：新增 0 / 修改 1 / 删除 0') && r2.out.includes('破坏性 1'), '有变更时 plan-only 输出修改 1/破坏性 1（不写入、不推进状态）');
+  check(r2.out.includes('drift：无快照基线') || r2.out.includes('drift 审计失败'), '有变更时 plan-only 做 drift 审计（mock：无快照基线）');
   check(fs.readFileSync(path.join(ws2, 'sync', 'change-plan.md'), 'utf8').includes('tenantId'), 'change-plan.md 列出 tenantId');
   const stateAfter = JSON.parse(fs.readFileSync(path.join(ws2, 'sync', 'sync-state.json'), 'utf8'));
   check(!stateAfter.lastSyncCommit, 'plan-only 不改 state（lastSyncCommit 仍为空）');
   // 项目 ID 与状态不一致的护栏
   const cfgFile = path.join(ws2, 'config.json');
   const cfg = JSON.parse(fs.readFileSync(cfgFile, 'utf8')); cfg.apifox.projectId = 99999; fs.writeFileSync(cfgFile, JSON.stringify(cfg, null, 2));
-  r2 = run('sync-apifox.mjs', [ws2, '--plan-only']);
+  r2 = run('sync-apifox.mjs', [ws2, '--plan-only'], statefulEnv);
   check(r2.status === 1 && r2.out.includes('不一致'), 'sync-state 与 config 的 projectId 不一致时拒绝执行');
 
   /* ---------- 5. validate 负例：漏裁决 ---------- */
@@ -224,8 +229,6 @@ try {
 
   /* ---------- 8. sync-apifox 真实路径（mock CLI，带空格路径 + Windows .cmd） ---------- */
   console.log('\n[8] sync-apifox 首次/增量/环境同步（mock CLI）');
-  const mockScript = path.join(__dirname, 'mock-apifox.mjs');
-  const mockCli = makeMockCli(path.join(tmp, 'mock cli'), mockScript);
   const firstWs = copySample('sync-first 中文');
   const firstCfgFile = path.join(firstWs, 'config.json');
   const firstCfg = readJsonFile(firstCfgFile);
@@ -238,6 +241,7 @@ try {
   r = run('sync-apifox.mjs', [firstWs, '--yes'], mockEnv);
   check(r.status === 0, '首次 sync --yes 退出码 0（含 .cmd / 带空格路径）');
   check(r.out.includes('首次同步完成'), '首次 sync 输出首次同步完成');
+  check(r.out.includes('目标核对') && r.out.includes('Mock Project') && r.out.includes('云端接口数'), '首次同步确认摘要含四值（项目名/分支/云端接口数/快照接口数）');
   const syncState1 = readJsonFile(path.join(firstWs, 'sync', 'sync-state.json'));
   check(!!syncState1.firstSync?.at && syncState1.lastSyncCommit === null, '首次同步写入 firstSync，非 Git 仓库 lastSyncCommit=null');
   const map1 = readJsonFile(path.join(firstWs, 'spec', 'endpoint-map.json'));
@@ -437,6 +441,139 @@ try {
   writeJsonFile(path.join(badTrDir, 'scenarios', 'design.json'), badTrScen);
   r = run('gen-scenario-payloads.mjs', [badTrDir, 'scenarios/design.json', '--out', path.join(tmp, 'gen-badtr')]);
   check(r.status === 1 && r.out.includes('未知 transport'), '未知 transport 响亮失败');
+
+  /* ---------- 12. drift：六态分类 / 中止判据 / --force-drift / --drift-check（mock） ---------- */
+  console.log('\n[12] drift 机制（六态 / 中止 / force / 审计）');
+  function mockRun(args, stateFile) {
+    const r2m = spawnSync(process.execPath, [mockScript, ...args], { encoding: 'utf8', env: { ...process.env, MOCK_APIFOX_STATE: stateFile } });
+    return { status: r2m.status, out: (r2m.stdout || '') + (r2m.stderr || '') };
+  }
+  const driftSpecFile = path.join(firstWs, 'spec', 'openapi.json');
+  const editSpec = (fn) => { const s = readJsonFile(driftSpecFile); fn(s); writeJsonFile(driftSpecFile, s); };
+  const endpointIdOf = (key) => readJsonFile(path.join(firstWs, 'spec', 'endpoint-map.json'))[key];
+  const humanEdit = async (key, patch) => {
+    const f = path.join(tmp, 'human-patch.json');
+    writeJsonFile(f, patch);
+    const mr = mockRun(['endpoint', 'update', String(endpointIdOf(key)), '--file', f], firstMockState);
+    return /"success":\s*true/.test(mr.out);
+  };
+
+  // A. clean 增量：云端无人动 → 正常写入
+  editSpec((s) => { s.paths['/orders'].post.summary = '创建订单 v3'; });
+  let rd = run('sync-apifox.mjs', [firstWs, '--assume-changed', '--yes'], mockEnv);
+  check(rd.status === 0 && rd.out.includes('增量导入] 1/1'), 'clean 增量：delta 全 clean，写入 1/1');
+  check(rd.out.includes('云端快照已刷新'), '同步成功后刷新云端快照');
+  const cloudHashA = readJsonFile(path.join(firstWs, 'sync', 'cloud-hash.json'));
+  check(Object.keys(cloudHashA).length === 4, '快照 hash 覆盖全部接口');
+
+  // B. 人工修改 → drift 跳过，云端保留人工版
+  editSpec((s) => { s.paths['/orders'].post.summary = '创建订单 v4'; });
+  check(await humanEdit('POST /orders', { description: '人工在网页上加的说明' }), '模拟人工修改（endpoint update description）');
+  rd = run('sync-apifox.mjs', [firstWs, '--assume-changed', '--yes'], mockEnv);
+  check(rd.status === 0 && rd.out.includes('增量导入] 0/1'), 'drift 接口跳过，实际写入 0/1');
+  check(rd.out.includes('人工修改过 → 跳过'), '报告标明 drift 原因');
+  const mockB = readJsonFile(firstMockState);
+  check(mockB.endpoints['POST /orders'].doc.description === '人工在网页上加的说明', '云端保留人工版本（未被覆盖）');
+  check(readJsonFile(path.join(firstWs, 'sync', 'sync-state.json')).pendingDrift?.includes('POST /orders'), 'pendingDrift 记录被跳过的接口');
+  check(rd.out.includes('收敛方式'), '输出收敛方式指引');
+
+  // B2. pendingDrift 保护：快照已吸收人工版（判 clean），下轮 delta 仍不许静默覆盖
+  editSpec((s) => { s.paths['/orders'].post.summary = '创建订单 v4b'; });
+  rd = run('sync-apifox.mjs', [firstWs, '--assume-changed', '--yes'], mockEnv);
+  check(rd.status === 0 && rd.out.includes('增量导入] 0/1') && rd.out.includes('人工修改过 → 跳过'), 'pendingDrift 键被判 drift（不因快照吸收而静默覆盖）');
+
+  // C. --force-drift 放行：标明放行类型并覆盖
+  editSpec((s) => { s.paths['/orders'].post.summary = '创建订单 v5'; });
+  rd = run('sync-apifox.mjs', [firstWs, '--assume-changed', '--yes', '--force-drift', 'POST /orders'], mockEnv);
+  check(rd.status === 0 && rd.out.includes('增量导入] 1/1'), '--force-drift 放行后写入 1/1');
+  check(rd.out.includes('覆盖人工修改'), '报告标明放行类型=覆盖人工修改');
+  const mockC = readJsonFile(firstMockState);
+  check(!mockC.endpoints['POST /orders'].doc.description, '人工修改被显式覆盖（回到 spec 版）');
+  check(!readJsonFile(path.join(firstWs, 'sync', 'sync-state.json')).pendingDrift?.includes('POST /orders'), 'force 写入后 pendingDrift 收敛');
+
+  // D. 中断重跑：import 已生效但状态/快照未推进 → 判 already-written，不重复写入
+  editSpec((s) => { s.paths['/orders/{id}'].get.summary = '查询订单 v2'; });
+  const beforeImportsD = readJsonFile(firstMockState).imports.length;
+  mockRun(['import', '--file', driftSpecFile], firstMockState); // 模拟上次运行跑到 import 后崩溃
+  rd = run('sync-apifox.mjs', [firstWs, '--assume-changed', '--yes'], mockEnv);
+  check(rd.status === 0 && rd.out.includes('增量导入] 0/1'), '中断重跑：全部判 already-written，跳过重复写入');
+  check(readJsonFile(firstMockState).imports.length === beforeImportsD + 1, '没有重复导入（imports 只含崩溃前那一次）');
+  check(rd.out.includes('云端快照已刷新'), '中断重跑后快照刷新到真实云端');
+
+  // E. 阈值中止：3/4 drift（≥3 且 >30%）→ 警告 + 只写 clean
+  check(await humanEdit('POST /orders', { description: '人工改 1' }), '人工修改 1/3');
+  check(await humanEdit('POST /auth/register', { description: '人工改 2' }), '人工修改 2/3');
+  check(await humanEdit('GET /orders/{id}', { description: '人工改 3' }), '人工修改 3/3');
+  editSpec((s) => {
+    s.paths['/orders'].post.summary = '创建订单 v6';
+    s.paths['/auth/register'].post.summary = '注册 v6';
+    s.paths['/orders/{id}'].get.summary = '查询订单 v6';
+    s.paths['/orders/count'].get.summary = '统计订单 v6';
+  });
+  rd = run('sync-apifox.mjs', [firstWs, '--assume-changed', '--yes'], mockEnv);
+  check(rd.status === 0 && rd.out.includes('drift 数量异常') && rd.out.includes('核对 --project'), 'drift ≥3 且 >30% 触发中止警告并提示核对目标');
+  check(rd.out.includes('增量导入] 1/4'), '中止警告下 --yes 仍只写 clean（1/4），drift 全部跳过');
+  const mockE = readJsonFile(firstMockState);
+  check(mockE.endpoints['POST /orders'].doc.description === '人工改 1', '3 个人工版本全部保留');
+
+  // F. 快照缺失中止：云端被人工删掉一半
+  const mockF = readJsonFile(firstMockState);
+  delete mockF.endpoints['POST /auth/register'];
+  delete mockF.endpoints['POST /orders'];
+  writeJsonFile(firstMockState, mockF);
+  editSpec((s) => { s.paths['/orders/{id}'].get.summary = '查询订单 v7'; });
+  rd = run('sync-apifox.mjs', [firstWs, '--assume-changed', '--yes'], mockEnv);
+  check(rd.out.includes('在云端导出中不存在') && rd.out.includes('核对 --project'), '快照缺失 ≥30% 触发中止警告');
+
+  // G. 混合态：上次导入部分生效（部分 ==期望 + 部分 ==快照）→ 警告“部分生效”
+  const mixedWs = copySample('drift-mixed');
+  let rg = run('build-openapi.mjs', [mixedWs]);
+  const mixedState = path.join(tmp, 'mock-mixed-state.json');
+  const mixedEnv = { APIFOX_CLI: mockCli, MOCK_APIFOX_STATE: mixedState };
+  rg = run('sync-apifox.mjs', [mixedWs, '--yes'], mixedEnv);
+  check(rg.status === 0 && rg.out.includes('首次同步完成'), '混合态测试准备：首次同步');
+  const mixedSpecFile = path.join(mixedWs, 'spec', 'openapi.json');
+  const ms = readJsonFile(mixedSpecFile);
+  ms.paths['/orders'].post.summary = '订单 g1';
+  ms.paths['/auth/register'].post.summary = '注册 g1';
+  writeJsonFile(mixedSpecFile, ms);
+  const miniDelta = { openapi: ms.openapi, info: ms.info, paths: { '/orders': { post: JSON.parse(JSON.stringify(ms.paths['/orders'].post)) } } };
+  writeJsonFile(path.join(tmp, 'mixed-partial.json'), miniDelta);
+  mockRun(['import', '--file', path.join(tmp, 'mixed-partial.json')], mixedState); // 只应用了 /orders 一个 → 部分生效
+  rg = run('sync-apifox.mjs', [mixedWs, '--assume-changed', '--yes'], mixedEnv);
+  check(rg.out.includes('上次导入可能部分生效') && rg.out.includes('==快照'), '混合态触发“部分生效”中止提示（含状态计数）');
+  check(rg.out.includes('增量导入] 1/2'), '混合态下 --yes 只补写未生效的 1 个');
+
+  // H. --drift-check：全量审计，零写入
+  check(await humanEdit('GET /orders/count', { description: '审计前人工改的' }), '构造一个真实漂移接口');
+  const importsBeforeH = readJsonFile(firstMockState).imports.length;
+  const stateBeforeH = fs.readFileSync(path.join(firstWs, 'sync', 'sync-state.json'), 'utf8');
+  rd = run('sync-apifox.mjs', [firstWs, '--drift-check'], mockEnv);
+  check(rd.status === 0 && rd.out.includes('已漂移') && rd.out.includes('仅云端存在'), '--drift-check 输出审计分区');
+  check(rd.out.includes('GET /orders/count') && rd.out.includes('审计前人工改的'), '审计含漂移接口与字段级 diff');
+  check(rd.out.includes('快照有而云端无'), '审计报告快照缺失分区（云端被人工删除）');
+  check(readJsonFile(firstMockState).imports.length === importsBeforeH, '--drift-check 零导入');
+  check(fs.readFileSync(path.join(firstWs, 'sync', 'sync-state.json'), 'utf8') === stateBeforeH, '--drift-check 不改状态');
+
+  // I. 删除前人工修改确认：--yes 放行但必须留痕
+  const delWs = copySample('drift-delete');
+  let ri = run('build-openapi.mjs', [delWs]);
+  const delState = path.join(tmp, 'mock-delete-state.json');
+  const delEnv = { APIFOX_CLI: mockCli, MOCK_APIFOX_STATE: delState };
+  ri = run('sync-apifox.mjs', [delWs, '--yes'], delEnv);
+  check(ri.status === 0 && ri.out.includes('首次同步完成'), '删除测试准备：首次同步');
+  const delSpecFile = path.join(delWs, 'spec', 'openapi.json');
+  const delMap = readJsonFile(path.join(delWs, 'spec', 'endpoint-map.json'));
+  const delPatch = path.join(tmp, 'del-patch.json');
+  writeJsonFile(delPatch, { description: '删除前被人工改了' });
+  const delMr = mockRun(['endpoint', 'update', String(delMap['GET /orders/stream']), '--file', delPatch], delState);
+  check(/"success":\s*true/.test(delMr.out), '待删接口被人工修改');
+  const ds = readJsonFile(delSpecFile);
+  delete ds.paths['/orders/stream'];
+  writeJsonFile(delSpecFile, ds);
+  ri = run('sync-apifox.mjs', [delWs, '--assume-changed', '--yes'], delEnv);
+  check(ri.out.includes('人工修改过仍被确认删除'), '被手改接口删除时留痕提示');
+  check(!readJsonFile(delState).endpoints['GET /orders/stream'], '确认删除后云端移除');
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });
 }

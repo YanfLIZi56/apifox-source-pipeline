@@ -20,7 +20,7 @@
 - **鉴权机制发现**：不预设 token 在哪——读签发代码与拦截器/Filter/Guard/中间件，确定凭证在响应体 / `Set-Cookie` / 响应头，以及业务接口在 Header / Cookie / Query 怎么带（名称、前缀），支持一次受控的正向探测验证
 - **单接口测试用例**：按业务语义设计正向、负向、边界值、安全性（越权/IDOR）、幂等性、状态流转等用例，写入 Apifox 并执行
 - **多步业务场景**：登录 → 提取凭证到变量（全局/局部）→ 按 guard 要求注入 → 链路 id 传递（path/body）→ 清理步骤；方括号参数等 CLI 编码缺陷场景走 `customHttp` 传输
-- **增量接口文档同步**：首次全量导入并记录 `firstSync`（时间 + Git commit + OpenAPI 基线）；之后基于 Git 提交 + 契约 diff 生成变更报告，用户确认后只增量导入变更接口、按 id 删除被删接口；导入后自动对齐环境 baseUrls 与 endpoint serverId
+- **增量接口文档同步 + drift 防护**：首次全量导入并记录 `firstSync`；之后基于 Git 提交 + 契约 diff 生成变更报告，用户确认后只增量导入变更接口、按 id 删除被删接口；导入后自动对齐环境 baseUrls 与 endpoint serverId。**人工修改防护**：每次增量前对「云端导出 / 上次同步后云端快照 / 本次规范化期望」三方六态比对，人工修改/冲突的接口跳过并报告（`--force-drift` 放行、`--drift-check` 全量审计零写入、`pendingDrift` 防快照吸收后静默覆盖），中断重跑自动判 already-written 不重复写入；确认摘要固定打印目标项目名/分支/云端接口数/快照接口数四值拦截写错目标。规范化清单经 `tests/roundtrip.mjs` 对真实云端往返验证（CLI 升级后重跑），剥离字段即检测盲区、显式文档化
 - **踩坑手册**：AI 写入权限与 AI 分支、模块级 baseUrl `http:///`、endpoint serverId 为空、CLI 方括号参数未编码、Windows 控制台编码连环坑等 32 条
 - **多语言适配**：参考文档覆盖 Spring Boot / FastAPI / NestJS / Express / Go Gin 等；Agent 直接读源码，不依赖固定扫描器
 - **零第三方依赖的通用辅助脚本**：校验器、OpenAPI 编译器、契约 diff、同步门禁、用例/场景 payload 渲染器（跨平台调用 Apifox CLI，兼容 Windows `.cmd` shim 与带空格/中文路径）

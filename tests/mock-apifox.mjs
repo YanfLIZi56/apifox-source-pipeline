@@ -56,7 +56,10 @@ if (cmd === '--version') {
       const key = `${m.toUpperCase()} ${p}`;
       keys.push(key);
       if (!st.endpoints[key]) {
-        st.endpoints[key] = { id: `ep-${st.nextId++}`, method: m.toUpperCase(), path: p };
+        st.endpoints[key] = { id: `ep-${st.nextId++}`, method: m.toUpperCase(), path: p, doc: JSON.parse(JSON.stringify(item[m])), serverId: '' };
+      } else {
+        // overwrite 模式：以导入内容覆盖（保留 id/serverId）
+        st.endpoints[key].doc = JSON.parse(JSON.stringify(item[m]));
       }
     }
   }
@@ -77,7 +80,7 @@ if (cmd === '--version') {
   const id = args[2];
   const ep = Object.values(st.endpoints).find((e) => e.id === id);
   if (!ep) done({ success: false, error: { message: `mock endpoint not found: ${id}` } });
-  else done({ success: true, data: { id: ep.id, method: ep.method, path: ep.path, serverId: ep.serverId || '' } });
+  else done({ success: true, data: { id: ep.id, method: ep.method, path: ep.path, serverId: ep.serverId || '', doc: ep.doc } });
 } else if (cmd === 'endpoint' && sub === 'update') {
   const id = args[2];
   const ep = Object.values(st.endpoints).find((e) => e.id === id);
@@ -87,10 +90,30 @@ if (cmd === '--version') {
     try {
       const payload = JSON.parse(fs.readFileSync(opt('--file'), 'utf8'));
       if (payload.serverId !== undefined) ep.serverId = payload.serverId;
+      // 人工编辑模拟：description/summary 补丁直接改进 doc（对 drift 检测而言与网页端手改等价）
+      if (payload.description !== undefined) ep.doc.description = payload.description;
+      if (payload.summary !== undefined) ep.doc.summary = payload.summary;
       done({ success: true, data: { id } });
     } catch {
       done({ success: false, error: { message: 'mock endpoint update payload invalid' } });
     }
+  }
+} else if (cmd === 'project' && sub === 'get') {
+  done({ success: true, data: { id: args[2] || '12345', name: 'Mock Project' } });
+} else if (cmd === 'export') {
+  // 模拟云端导出：把存储的 endpoint doc 渲染成 OpenAPI（真实 Apifox 的形态改写由 tests/roundtrip.mjs 在实验项目验证）
+  const outFile = opt('--output');
+  if (!outFile) { done({ success: false, error: { message: 'mock export needs --output' } }); }
+  else {
+    const paths = {};
+    for (const ep of Object.values(st.endpoints)) {
+      paths[ep.path] = paths[ep.path] || {};
+      paths[ep.path][ep.method.toLowerCase()] = ep.doc;
+    }
+    const spec = { openapi: '3.0.1', info: { title: 'Mock Project', version: '1.0.0' }, paths, components: { schemas: {}, responses: {}, securitySchemes: {} }, servers: [] };
+    fs.mkdirSync(path.dirname(outFile), { recursive: true });
+    fs.writeFileSync(outFile, JSON.stringify(spec, null, 2) + '\n', 'utf-8');
+    done({ success: true, data: { exported: Object.keys(st.endpoints).length } });
   }
 } else if (cmd === 'project' && sub === 'settings' && args[2] === 'get') {
   done({

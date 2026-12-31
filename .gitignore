@@ -4,3 +4,4 @@ node_modules/
 tests/fixtures/**/.apifox-agent/spec/openapi.json
 tests/fixtures/**/.apifox-agent/sync/
 tests/fixtures/**/.apifox-agent/reports/
+.apifox/
