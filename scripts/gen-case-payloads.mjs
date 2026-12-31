@@ -4,7 +4,7 @@
  *
  * 渲染器不是决策器：测哪些接口、断言什么、提取什么变量全部由 design 决定；
  * 本脚本只做无判断转换（endpoint-id 查表、分类 ID 查表、httpStatus→httpCode、
- * requestBody JSON 化、processor 结构化）。create/update/validate/run 由 agent 执行。
+ * requestBody JSON 化、processor 结构化）。写入统一由 apply-payloads.mjs 执行。
  *
  * 逃生舱：
  *   - tc.preScript：字符串 = design.scripts 映射键 或 内联脚本文本（判断归 design）
@@ -14,16 +14,17 @@
  * 用法: node gen-case-payloads.mjs [.apifox-agent] [--out <dir>]
  * 输出: <out>/test-case-create/<caseId>.json（默认 <ws>/tmp/test-case-create/）
  */
-import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { parseArgs, readJson, resolveFieldAnalysis } from './lib/common.mjs';
+import { parseArgs, readJson } from './lib/common.mjs';
+import { beginBatch } from './lib/render-batch.mjs';
 import { loudDie, resolveScript, buildAssertion, buildExtractor, buildCustomScript, paramArrays, buildRequestBody, passThroughRaw, mergeProcessors } from './lib/payloads.mjs';
-
-const CATEGORY_KEYS = ['positive', 'negative', 'boundary', 'security', 'other'];
 
 function main() {
   const { workspace: WS, opts } = parseArgs(process.argv.slice(2));
+  const outDir = path.resolve(opts.out || path.join(WS, 'tmp', 'test-case-create'));
+  const batch = beginBatch(WS, outDir, 'test-case');
+  batch.include(path.join(WS, 'tests/design.json'));
   const config = readJson(path.join(WS, 'config.json'));
   const design = readJson(path.join(WS, 'tests/design.json'));
   const endpointMap = readJson(path.join(WS, 'spec/endpoint-map.json'));
@@ -31,10 +32,6 @@ function main() {
   if (!PROJECT) loudDie('config.json 缺少 apifox.projectId');
   const categories = config.apifox?.categories || {};
 
-  const outDir = path.resolve(opts.out || path.join(WS, 'tmp', 'test-case-create'));
-  fs.mkdirSync(outDir, { recursive: true });
-
-  const results = [];
   for (const tc of design.testCases || []) {
     if (!tc || typeof tc !== 'object' || !tc.id) loudDie('design.testCases 存在无 id 的条目', tc);
     const where = `tests/design.json ${tc.id}`;
@@ -72,15 +69,9 @@ function main() {
     payload.preProcessors = mergeProcessors(payload.preProcessors, raw, 'preProcessors');
     payload.postProcessors = mergeProcessors(asserts, raw, 'postProcessors');
 
-    const file = path.join(outDir, `${tc.id.replace(/[^a-zA-Z0-9_.-]/g, '_')}.json`);
-    fs.writeFileSync(file, JSON.stringify(payload, null, 2) + '\n');
-    results.push({ id: tc.id, file, apiDetailId, categoryId });
+    batch.add(tc.id, `${tc.id.replace(/[^a-zA-Z0-9_.-]/g, '_')}.json`, payload);
   }
 
-  console.log(`已生成 ${results.length} 个 test-case-create payload -> ${outDir}`);
-  for (const r of results) console.log(`  ${r.id}  endpoint=${r.apiDetailId}  category=${r.categoryId}  ${path.basename(r.file)}`);
-  console.log('后续步骤（判断与执行归 agent）：');
-  console.log('  apifox cli-schema validate test-case-create --file <payload>');
-  console.log(`  apifox test-case create --project ${PROJECT} [--branch <branch>] --file <payload>   # 同名用例先 list 再 update`);
+  batch.finish();
 }
 if (import.meta.url === pathToFileURL(process.argv[1]).href) main();

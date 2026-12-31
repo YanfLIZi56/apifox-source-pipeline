@@ -265,7 +265,7 @@ try {
   };
   writeJsonFile(firstSpecFile, specNext);
   const removedId = map1['GET /orders/stream'];
-  r = run('sync-apifox.mjs', [firstWs, '--assume-changed', '--yes'], mockEnv);
+  r = run('sync-apifox.mjs', [firstWs, '--assume-changed', '--yes', '--confirm-delete=GET /orders/stream'], mockEnv);
   check(r.status === 0, '增量 sync --assume-changed --yes 退出码 0');
   check(r.out.includes('增量同步完成') && r.out.includes('新增 1 / 修改 1 / 删除 1'), '增量 sync 报告 新增 1 / 修改 1 / 删除 1');
   const mock2 = readJsonFile(firstMockState);
@@ -277,7 +277,7 @@ try {
   check(lastImport?.file === 'openapi-delta.json'
     && lastImport.keys.includes('POST /orders') && lastImport.keys.includes('GET /orders/count')
     && !lastImport.keys.includes('GET /orders/{id}') && !lastImport.keys.includes('POST /auth/register'), '增量只导入 added+modified 的 delta 接口');
-  check(mock2.calls.some((c) => c[0] === 'endpoint' && c[1] === 'delete' && c[2] === removedId), '被删接口按 endpointId 调用 endpoint delete');
+  check(mock2.calls.some((c) => c[0] === 'endpoint' && c[1] === 'delete' && c[2] === String(removedId)), '被删接口按 endpointId 调用 endpoint delete');
   const syncState2 = readJsonFile(path.join(firstWs, 'sync', 'sync-state.json'));
   check(syncState2.history.length === 2 && syncState2.history[1].mode === 'incremental' && !!syncState2.lastSync?.at, '增量后 sync-state 历史/时间更新');
   const baseline2 = readJsonFile(path.join(firstWs, 'sync', 'baseline.openapi.json'));
@@ -285,7 +285,7 @@ try {
   // serverId fixup：首次导入后自动绑定；已绑定后跳过
   check(mock1.calls.some((c) => c[0] === 'endpoint' && c[1] === 'get'), '首次同步探测 endpoint serverId（一次 get 零成本探测）');
   check(Object.values(mock1.endpoints).every((e) => e.serverId === 'default'), '首次同步自动绑定 endpoint 服务 default（修复运行时 http:///path）');
-  check(r.out.includes('绑定服务') === false, '已绑定后增量同步跳过 serverId fixup（探测即返回）');
+  check(mock2.endpoints['GET /orders/count'].serverId === 'default', '只为增量写集中新接口绑定服务');
 
   console.log('\n[9] sync-apifox 损坏状态保护');
   const corruptWs = copySample('sync-corrupt');
@@ -511,8 +511,8 @@ try {
     s.paths['/orders/count'].get.summary = '统计订单 v6';
   });
   rd = run('sync-apifox.mjs', [firstWs, '--assume-changed', '--yes'], mockEnv);
-  check(rd.status === 0 && rd.out.includes('drift 数量异常') && rd.out.includes('核对 --project'), 'drift ≥3 且 >30% 触发中止警告并提示核对目标');
-  check(rd.out.includes('增量导入] 1/4'), '中止警告下 --yes 仍只写 clean（1/4），drift 全部跳过');
+  check(rd.status === 2 && rd.out.includes('drift 数量异常') && rd.out.includes('核对 --project'), 'drift ≥3 且 >30% 触发中止并提示核对目标');
+  check(!rd.out.includes('增量导入]') && readJsonFile(firstMockState).imports.length === beforeImportsD + 1, '--yes 不能越过异常中止');
   const mockE = readJsonFile(firstMockState);
   check(mockE.endpoints['POST /orders'].doc.description === '人工改 1', '3 个人工版本全部保留');
 
@@ -542,7 +542,10 @@ try {
   mockRun(['import', '--file', path.join(tmp, 'mixed-partial.json')], mixedState); // 只应用了 /orders 一个 → 部分生效
   rg = run('sync-apifox.mjs', [mixedWs, '--assume-changed', '--yes'], mixedEnv);
   check(rg.out.includes('上次导入可能部分生效') && rg.out.includes('==快照'), '混合态触发“部分生效”中止提示（含状态计数）');
-  check(rg.out.includes('增量导入] 1/2'), '混合态下 --yes 只补写未生效的 1 个');
+  check(rg.status === 2 && !rg.out.includes('增量导入]'), '混合态下 --yes 不导入');
+  const risk = rg.out.match(/--confirm-risk=\w+/)?.[0];
+  rg = run('sync-apifox.mjs', [mixedWs, '--assume-changed', '--yes', risk], mixedEnv);
+  check(rg.status === 0 && rg.out.includes('增量导入] 1/2'), '逐次确认风险后只补写未生效的 1 个');
 
   // H. --drift-check：全量审计，零写入
   check(await humanEdit('GET /orders/count', { description: '审计前人工改的' }), '构造一个真实漂移接口');
@@ -555,7 +558,6 @@ try {
   check(readJsonFile(firstMockState).imports.length === importsBeforeH, '--drift-check 零导入');
   check(fs.readFileSync(path.join(firstWs, 'sync', 'sync-state.json'), 'utf8') === stateBeforeH, '--drift-check 不改状态');
 
-  // I. 删除前人工修改确认：--yes 放行但必须留痕
   const delWs = copySample('drift-delete');
   let ri = run('build-openapi.mjs', [delWs]);
   const delState = path.join(tmp, 'mock-delete-state.json');
@@ -572,8 +574,224 @@ try {
   delete ds.paths['/orders/stream'];
   writeJsonFile(delSpecFile, ds);
   ri = run('sync-apifox.mjs', [delWs, '--assume-changed', '--yes'], delEnv);
+  check(ri.status === 2 && readJsonFile(delState).endpoints['GET /orders/stream'], '--yes 不替代逐条删除确认');
+  for (const mode of ['partial', 'duplicate']) {
+    ri = run('sync-apifox.mjs', [delWs, '--assume-changed', '--yes', '--confirm-delete=GET /orders/stream'], { ...delEnv, MOCK_LIST: mode });
+    check(ri.status !== 0 && readJsonFile(delState).endpoints['GET /orders/stream']
+      && readJsonFile(path.join(delWs, 'spec/endpoint-map.json'))['GET /orders/stream'] === delMap['GET /orders/stream'],
+      `${mode} 列表不删除、不覆盖已核实映射`);
+  }
+  ri = run('sync-apifox.mjs', [delWs, '--assume-changed', '--yes', '--confirm-delete=GET /orders/stream'], delEnv);
   check(ri.out.includes('人工修改过仍被确认删除'), '被手改接口删除时留痕提示');
   check(!readJsonFile(delState).endpoints['GET /orders/stream'], '确认删除后云端移除');
+  ds.paths['/orders'].post.summary = '拒绝旧快照';
+  writeJsonFile(delSpecFile, ds);
+  writeJsonFile(path.join(delWs, 'sync/cloud-export-now.json'), ds);
+  ri = run('sync-apifox.mjs', [delWs, '--assume-changed', '--yes'], { ...delEnv, MOCK_FAIL: 'export' });
+  check(ri.status !== 0 && readJsonFile(delState).imports.length === 1, 'export 失败不复用旧文件');
+  ri = run('sync-apifox.mjs', [apWsForAudit(), '--drift-check', '--yes'], delEnv);
+  function apWsForAudit() {
+    const auditWs = copySample('audit-only');
+    run('build-openapi.mjs', [auditWs]);
+    return auditWs;
+  }
+  check(ri.status !== 0 && readJsonFile(delState).imports.length === 1, '无基线审计不会误触发首次写入');
+
+  /* ---------- 13. 执行器 apply-payloads：id 登记表 + 幂等重跑（mock） ---------- */
+  console.log('\n[13] apply-payloads（登记表 / 幂等 / 重建 / 收养）');
+  const apWs = copySample('apply-1');
+  const extraWs = copySample('multi-scenario');
+  const extra = readJsonFile(path.join(extraWs, 'scenarios/design.json'));
+  extra.steps[0].request.headers = { 'X-Check': '{{not_extracted}}' };
+  writeJsonFile(path.join(extraWs, 'scenarios/design-extra.json'), extra);
+  const extraInventory = readJsonFile(path.join(extraWs, 'analysis/inventory.json'));
+  extraInventory.endpoints.find(item => item.path === '/orders/{id}').params = [];
+  writeJsonFile(path.join(extraWs, 'analysis/inventory.json'), extraInventory);
+  const invalid = run('validate.mjs', [extraWs]);
+  check(invalid.status !== 0 && invalid.out.includes('design-extra.json') && invalid.out.includes('not_extracted')
+    && invalid.out.includes('缺少路径参数 id'), '校验额外场景的提取顺序和路径占位符');
+  const { projectId, branch } = readJsonFile(path.join(apWs, 'config.json')).apifox;
+  const syncTarget = path.join(apWs, 'sync/sync-state.json');
+  writeJsonFile(syncTarget, { projectId, branch });
+  writeJsonFile(path.join(apWs, 'spec', 'endpoint-map.json'), {
+    'POST /auth/register': 2001, 'POST /orders': 2002, 'GET /orders/{id}': 2003, 'GET /orders/stream': 2004,
+  });
+  const caseOutDir = path.join(tmp, 'ap-cases');
+  let ra = run('gen-case-payloads.mjs', [apWs, '--out', caseOutDir]);
+  check(ra.status === 0 && ra.out.includes('已生成 3 个'), '渲染 3 个 case payload');
+  const scenOutDir = path.join(tmp, 'ap-scenarios');
+  ra = run('gen-scenario-payloads.mjs', [apWs, 'scenarios/design.json', '--out', scenOutDir]);
+  check(ra.status === 0, '渲染 1 个 scenario payload');
+  const apState = path.join(tmp, 'mock-apply-state.json');
+  const apEnv = { APIFOX_CLI: mockCli, MOCK_APIFOX_STATE: apState };
+
+  // 1) 首次执行：3 create + 登记表落盘
+  const applyArgs = [apWs, '--cases', caseOutDir, '--scenarios', scenOutDir];
+  writeJsonFile(path.join(caseOutDir, 'stale.json'), { name: 'stale' });
+  ra = run('apply-payloads.mjs', applyArgs, apEnv);
+  check(ra.status === 0 && ra.out.includes('预检 create 3') && ra.out.includes('--yes')
+    && !readJsonFile(apState).calls.some(args => ['create', 'update'].includes(args[1])), '未确认只预检，显示计划数量');
+  ra = run('apply-payloads.mjs', [...applyArgs, '--yes'], { ...apEnv, MOCK_FAIL: 'cli-schema validate' });
+  check(ra.status !== 0 && !Object.keys(readJsonFile(apState).testCases || {}).length, '校验异常不写入');
+  ra = run('apply-payloads.mjs', [...applyArgs, '--yes'], apEnv);
+  check(ra.status === 0 && ra.out.includes('create 3') && ra.out.includes('create 1'), '首次执行 create 3 用例 + 1 场景');
+  const reg1 = readJsonFile(path.join(apWs, 'tests', 'applied.json'));
+  check(Object.keys(reg1).length === 3 && Object.values(reg1).every((e) => e.apifoxId), 'tests/applied.json 登记 3 条（designId → apifoxId）');
+  const regS1 = readJsonFile(path.join(apWs, 'scenarios', 'applied.json'));
+  check(Object.keys(regS1).length === 1, 'scenarios/applied.json 登记 1 条');
+  check(Object.keys(readJsonFile(apState).testCases).length === 3, '云端 3 个用例');
+  check(readJsonFile(apState).testScenarios && Object.keys(readJsonFile(apState).testScenarios).length === 1, '云端 1 个场景');
+
+  // 2) 幂等重跑：全部 update，零新增
+  ra = run('apply-payloads.mjs', [...applyArgs, '--yes'], apEnv);
+  check(ra.status === 0 && ra.out.includes('update 3') && ra.out.includes('create 0') && ra.out.includes('重建 0'), '重跑判 update：零重复创建');
+  check(Object.keys(readJsonFile(apState).testCases).length === 3, '重跑后云端仍是 3 个用例（无重复）');
+
+  // 3) 远端已删除 → 重建并报告
+  const apMock3 = readJsonFile(apState);
+  const goneKey = Object.keys(apMock3.testCases)[0];
+  delete apMock3.testCases[goneKey];
+  writeJsonFile(apState, apMock3);
+  ra = run('apply-payloads.mjs', [apWs, '--cases', caseOutDir, '--yes'], apEnv);
+  check(ra.status === 0 && ra.out.includes('远端已删除，重新创建'), '登记在册但云端被删 → 重建并报告');
+  const reg3 = readJsonFile(path.join(apWs, 'tests', 'applied.json'));
+  const goneDesign = Object.keys(reg1).find(key => reg1[key].apifoxId === goneKey);
+  check(reg3[goneDesign].apifoxId !== goneKey && readJsonFile(apState).testCases[reg3[goneDesign].apifoxId], '登记表已更新到新 id');
+
+  // 4) 孤儿收养
+  const reg4 = readJsonFile(path.join(apWs, 'tests', 'applied.json'));
+  const orphanKey = Object.keys(reg4)[0];
+  const orphanCloudId = reg4[orphanKey].apifoxId;
+  delete reg4[orphanKey];
+  writeJsonFile(path.join(apWs, 'tests', 'applied.json'), reg4);
+  ra = run('apply-payloads.mjs', [apWs, '--cases', caseOutDir, '--adopt', '--yes'], apEnv);
+  check(ra.status !== 0 && ra.out.includes('--confirm-adopt='), '--yes 不能替代收养确认');
+  ra = run('apply-payloads.mjs', [apWs, '--cases', caseOutDir, '--adopt', '--yes', `--confirm-adopt=${orphanCloudId}`], apEnv);
+  check(ra.status === 0 && ra.out.includes('收养') && !ra.out.includes('create 1'), '--adopt 唯一匹配收养孤儿（不重复创建）');
+  check(readJsonFile(path.join(apWs, 'tests', 'applied.json'))[orphanKey]?.apifoxId === orphanCloudId, '收养后登记表恢复原 id');
+  check(Object.keys(readJsonFile(apState).testCases).length === 3, '收养路径云端数量不变');
+
+  // 4b) --adopt 非交互未确认 → 响亮失败
+  const reg4b = readJsonFile(path.join(apWs, 'tests', 'applied.json'));
+  delete reg4b[orphanKey];
+  writeJsonFile(path.join(apWs, 'tests', 'applied.json'), reg4b);
+  ra = run('apply-payloads.mjs', [apWs, '--cases', caseOutDir, '--adopt'], apEnv);
+  check(ra.status === 1 && ra.out.includes('--confirm-adopt'), '--adopt 非交互未确认时响亮失败');
+
+  // 5) 同名歧义：两个同名云端用例 → --adopt 拒绝收养
+  const apMock5 = readJsonFile(apState);
+  const dupSrc = apMock5.testCases[orphanCloudId];
+  apMock5.testCases['tc-dup'] = { id: 'tc-dup', name: dupSrc.name, endpointId: dupSrc.endpointId, payload: dupSrc.payload };
+  writeJsonFile(apState, apMock5);
+  const orphanPayloadFile = path.join(caseOutDir, `${orphanKey}.json`);
+  ra = run('apply-payloads.mjs', [apWs, '--cases', orphanPayloadFile, '--adopt', '--yes'], apEnv);
+  check(ra.status === 1 && ra.out.includes('同名') && ra.out.includes('唯一'), '同名多条时 --adopt 响亮失败（宁可拒绝不误收养）');
+  ra = run('apply-payloads.mjs', [apWs, '--cases', orphanPayloadFile, '--adopt', '--yes'], { ...apEnv, MOCK_FAIL: 'test-case list' });
+  check(ra.status !== 0 && ra.out.includes('list 失败'), '查询失败不当成孤儿缺失');
+  writeJsonFile(path.join(apWs, 'tests/applied.json'), reg3);
+  run('gen-case-payloads.mjs', [apWs]);
+  run('gen-scenario-payloads.mjs', [apWs]);
+  ra = run('apply-payloads.mjs', [apWs, '--cases', '--yes'], { ...apEnv, MOCK_FAIL: 'test-case get' });
+  check(ra.status !== 0 && Object.keys(readJsonFile(apState).testCases).length === 4, '查询失败不重建');
+  ra = run('apply-payloads.mjs', [apWs, '--cases', '--yes'], apEnv);
+  check(ra.status === 0 && !ra.out.includes('[test-scenario]'), '只处理显式选中的类型');
+  const scenDesign = path.join(apWs, 'scenarios/design.json');
+  const renamed = { ...readJsonFile(scenDesign), name: '改名后的场景' };
+  writeJsonFile(scenDesign, renamed);
+  const onlyScen = [apWs, '--scenarios', '--yes'];
+  ra = run('apply-payloads.mjs', onlyScen, apEnv);
+  check(ra.status !== 0 && ra.out.includes('重新渲染'), '拒绝旧渲染产物');
+  run('gen-scenario-payloads.mjs', [apWs]);
+  ra = run('apply-payloads.mjs', onlyScen, apEnv);
+  check(ra.status === 0 && readJsonFile(apState).testScenarios[Object.values(regS1)[0].apifoxId].name === renamed.name, '改名保持原场景 ID');
+  writeJsonFile(syncTarget, { projectId, branch: 'wrong' });
+  check(run('apply-payloads.mjs', onlyScen, apEnv).status !== 0, '拒绝跨分支写入');
+  writeJsonFile(syncTarget, { projectId, branch });
+  writeJsonFile(scenDesign, { ...renamed, name: '新场景', id: 'new-flow' });
+  run('gen-scenario-payloads.mjs', [apWs]);
+  ra = run('apply-payloads.mjs', onlyScen, { ...apEnv, MOCK_FAIL: 'test-scenario update' });
+  const newId = readJsonFile(path.join(apWs, 'scenarios/applied.json'))['new-flow']?.apifoxId;
+  check(ra.status !== 0 && newId, '写步骤失败时元数据已登记');
+  ra = run('apply-payloads.mjs', onlyScen, apEnv);
+  check(ra.status === 0 && ra.out.includes('create 0') && readJsonFile(apState).testScenarios[newId].steps > 0, '重跑补齐步骤不重复创建');
+
+  console.log('\n[14] 源码影响与复核基线');
+  const impactWs = copySample('impact');
+  const root = path.dirname(impactWs);
+  const git = (...args) => spawnSync('git', args, { cwd: root, encoding: 'utf8' });
+  const impact = (...args) => run('source-impact.mjs', [impactWs, ...args]);
+  const impactReport = () => readJsonFile(path.join(impactWs, 'tmp/source-impact.json'));
+  const invFile = path.join(impactWs, 'analysis/inventory.json');
+  const fieldFile = path.join(impactWs, 'analysis/field-analysis.json');
+  const sourceInv = readJsonFile(invFile);
+  sourceInv.endpoints[2].dependencies = ['OrderMapper.xml'];
+  sourceInv.endpoints[1].dependencies = ['OrderMapper.xml'];
+  writeJsonFile(invFile, sourceInv);
+  const fieldData = JSON.parse(fs.readFileSync(fieldFile, 'utf8')
+    .replaceAll('AuthServiceImpl.register:', 'AuthServiceImpl.java:').replaceAll('OrderServiceImpl.create:', 'OrderServiceImpl.java:'));
+  writeJsonFile(fieldFile, fieldData);
+  const guard = 'src/main/java/com/example/auth/AuthInterceptor.java';
+  const address = sourceInv.models.AddressDto.source;
+  const sources = new Set([guard, 'src/main/java/com/example/config/WebConfig.java', 'OrderMapper.xml',
+    'AuthServiceImpl.java', 'OrderServiceImpl.java', 'unmapped.txt',
+    ...Object.values(sourceInv.models).map(model => model.source),
+    ...sourceInv.endpoints.map(ep => ep.sourceRefs[0].split(':')[0])]);
+  function editSource(name, text = 'changed') {
+    const filename = path.join(root, name);
+    fs.mkdirSync(path.dirname(filename), { recursive: true });
+    fs.writeFileSync(filename, text);
+  }
+  for (const name of sources) editSource(name, 'original');
+  check(impact('--record').status !== 0, '非 Git 工作树不建立缓存');
+  check(git('init', '-q').status === 0 && git('add', '--', ...sources).status === 0, '初始化隔离 Git 夹具');
+  check(impact().out.includes('full') && impact('--record').status === 0 && impact().out.includes('hit 0/4'), '首次全量，显式记录后复用');
+  editSource(address);
+  check(impact().out.includes('partial 1/4') && impactReport().operations[0] === 'POST /orders', '未提交的嵌套模型变更命中下单');
+  editSource('OrderMapper.xml');
+  check(impact().out.includes('partial 2/4') && impactReport().operations.includes('GET /orders/{id}'), '共享业务依赖触发两条复核，检查不推进缓存');
+  editSource(guard);
+  check(impact().out.includes('partial 4/4'), '鉴权变更覆盖签发和保护接口');
+  check(impact('--record').status === 0, '复核后重新记录');
+  editSource('unmapped.txt');
+  check(impact().out.includes('full 4/4'), '已存在但未映射的文件修改回退全量');
+  editSource('unmapped.txt', 'original');
+  editSource('NewRoute.java');
+  check(impact().out.includes('full 4/4'), '未跟踪新文件回退全量');
+  fs.unlinkSync(path.join(root, 'NewRoute.java'));
+  editSource('other/AddressDto.java');
+  check(impact('--record').status !== 0, '同名短引用拒绝记录');
+  fs.unlinkSync(path.join(root, 'other/AddressDto.java'));
+  fs.unlinkSync(path.join(root, address));
+  check(impact().out.includes('full') && impact('--record').status !== 0, '删除证据源不误报命中');
+  editSource(address);
+  sourceInv.notes = 'changed';
+  writeJsonFile(invFile, sourceInv);
+  check(impact().out.includes('full') && impactReport().reason.includes('分析'), '分析变化要求复核');
+  sourceInv.models.AddressDto.fields.push(sourceInv.models.AddressDto.fields[0]);
+  writeJsonFile(invFile, sourceInv);
+  check(impact('--record').status !== 0 && run('validate.mjs', [impactWs]).out.includes('字段 province 重复'), '原始模型同名字段不能被 Map 静默覆盖');
+  sourceInv.models.AddressDto.fields.pop();
+  writeJsonFile(invFile, sourceInv);
+  fieldData.exclusionDefaults = { _global: [{ name: 'deleted', category: 'internal', reason: 'internal', evidence: [' '] }] };
+  writeJsonFile(fieldFile, fieldData);
+  check(impact('--record').status !== 0 && run('validate.mjs', [impactWs]).out.includes('缺少 evidence'), '全局排除缺证据不能推进缓存');
+
+  console.log('\n[15] Skill 入口和引用');
+  const skill = fs.readFileSync(path.join(skillRoot, 'SKILL.md'), 'utf8').replaceAll('\r\n', '\n');
+  const refDir = path.join(skillRoot, 'references');
+  const refs = fs.readdirSync(refDir).sort();
+  const expected = ['apifox-cli', 'auth-analysis', 'dto-field-analysis', 'incremental-sync', 'local-stub',
+    'openapi-contract', 'pitfalls', 'scenario-design', 'source-analysis', 'test-design'].map(name => `${name}.md`);
+  check(skill.length <= 12000, `入口 ${skill.length} 字符，不超过硬上限`);
+  check(JSON.stringify(refs) === JSON.stringify(expected), '参考文件严格为预定 10 份');
+  const phase5 = skill.split('### Phase 5')[1]?.split('### Phase 6')[0] || '';
+  check(['环境/配置', '夹具/数据', '用例/断言', '鉴权机制判断错误', '契约/文档不一致', '真实缺陷', '保留原断言',
+    'reports/run-summary.md'].every(item => phase5.slice(0, 1300).includes(item)), '六类分诊、断言与报告要求紧邻 Phase 5');
+  check(['代码库主人测试', '同框架迁移测试', '不碰生产', '不泄露凭证', '唯一写入口', 'apply-payloads.mjs',
+    'source-impact --record'].every(item => skill.includes(item)), '关键规范保留在入口');
+  const docs = [skill, ...[...refs.map(name => `references/${name}`), 'README.md', 'README.en.md']
+    .map(name => fs.readFileSync(path.join(skillRoot, name), 'utf8'))].join('\n');
+  check(!/(?:description-style|preflight|failure-triage|cli-schema-cheatsheet|apifox-cli-map)\.md|test-(?:scenario|case) (?:create|update)\b/.test(docs), '无失效引用或直接写入指令');
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });
 }

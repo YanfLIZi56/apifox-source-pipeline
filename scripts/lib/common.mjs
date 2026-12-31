@@ -29,12 +29,19 @@ export function writeJson(file, obj) {
 }
 export function exists(file) { return fs.existsSync(file); }
 
+export function scenarioFiles(ws) {
+  const dir = path.join(ws, 'scenarios');
+  if (!fs.existsSync(dir)) return [];
+  return fs.readdirSync(dir).filter(name => /^design(?:-.+)?\.json$/.test(name))
+    .sort().map(name => `scenarios/${name}`);
+}
+
 /** 解析 --flag、--key value、--key=value 与位置参数 */
 export function parseArgs(argv) {
   const flags = new Set();
   const opts = {};
   const pos = [];
-  const valueFlags = new Set(['workspace', 'out', 'baseline', 'old', 'new', 'format']);
+  const valueFlags = new Set(['workspace', 'out', 'baseline', 'old', 'new', 'format', 'cases', 'scenarios']);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a.startsWith('--')) {
@@ -110,13 +117,13 @@ export function resolveFieldAnalysis(inventory, fieldAnalysis) {
   };
   const globalDefaults = readDefaults('_global');
   for (const key of Object.keys(defaultsRaw)) {
-    if (key === '_global') continue;
-    if (!models[key]) { defaultIssues.push(`exclusionDefaults: 未知模型键 "${key}"（不在 inventory.models 中）`); continue; }
+    if (key !== '_global' && !models[key]) { defaultIssues.push(`exclusionDefaults: 未知模型键 "${key}"（不在 inventory.models 中）`); continue; }
     const seen = new Set();
     for (const e of readDefaults(key)) {
       if (seen.has(e.name)) defaultIssues.push(`exclusionDefaults.${key}: 字段 ${e.name} 重复`);
       seen.add(e.name);
-      if (!models[key].fields?.some((f) => f.name === e.name)) defaultIssues.push(`exclusionDefaults.${key}: 字段 ${e.name} 不在模型 ${key} 的字段中`);
+      if (!nonEmptyStringArray(e.evidence)) defaultIssues.push(`exclusionDefaults.${key}: 字段 ${e.name} 缺少 evidence`);
+      if (key !== '_global' && !models[key].fields?.some((f) => f.name === e.name)) defaultIssues.push(`exclusionDefaults.${key}: 字段 ${e.name} 不在模型 ${key} 的字段中`);
     }
   }
   const defaultsFor = (modelName) => {

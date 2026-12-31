@@ -15,7 +15,9 @@
 
 - **字段级接口文档**：按 operation 分析 Controller → Service → Mapper/XML/SQL → Entity；复杂嵌套对象/数组对象递归裁剪；每个结论有 `file:line` 证据
 - **token 友好的差分机制**：同构模块先深读一个代表再差分阅读（相似性闸门保正确性）；分析产物支持差分表示（操作字段继承模型定义、样板排除 `exclusionDefaults` 声明一次），校验器按解析视图检查、编译产物与绝对式逐字节等价
-- **描述分层**：证据留工作区、项目级约定写一次、接口/字段只写特有业务行为（两条判据见 `references/description-style.md`），文档不掺框架噪音
+- **描述分层**：证据留工作区、项目级约定写一次、接口和字段只写特有行为，见 `SKILL.md` Phase 2。
+- **源码增量复核**：`source-impact.mjs` 比较 Git 工作树与上次复核的内容指纹。按相对路径记录证据，公共业务依赖补入接口的 `dependencies`。先检查变化文件中新增路由，证据不明时全量复核；完成复核和校验后才加 `--record`。
+- **幂等写入**：`apply-payloads.mjs` 是用例与场景唯一写入口。按设计 ID 维护 `applied.json`，无 `--yes` 只预检，确认后才执行；中断收养见 `references/apifox-cli.md`。
 - **契约正确的 OpenAPI**：内联请求体 schema、`required`、`nullable`、`description`、`constraints`、`example`、响应包装、鉴权 scheme；MyBatis/生成式代码先扫 DDL（NOT NULL 无默认列 = 硬必填）
 - **鉴权机制发现**：不预设 token 在哪——读签发代码与拦截器/Filter/Guard/中间件，确定凭证在响应体 / `Set-Cookie` / 响应头，以及业务接口在 Header / Cookie / Query 怎么带（名称、前缀），支持一次受控的正向探测验证
 - **单接口测试用例**：按业务语义设计正向、负向、边界值、安全性（越权/IDOR）、幂等性、状态流转等用例，写入 Apifox 并执行
@@ -49,7 +51,7 @@ Apifox 单接口测试用例 + 多步场景用例 → 执行 → reports/
 |---|---|
 | **Agent** | 读源码与调用链、判断字段去留与必填/可空、发现鉴权位置、设计测试与场景（写 design）、失败分诊、需要时向用户提问 |
 | **通用脚本** (`scripts/`) | JSON Schema/交叉引用/变量依赖校验、差分解析（继承 + 默认排除）、把分析产物编译为 OpenAPI、OpenAPI diff、首次/增量同步状态机与确认门、**design → Apifox payload 的机械渲染**（用例/场景） |
-| **已有 Apifox skills**（可选） | CLI 命令与资源写入细节（`apifox-cli`、`apifox-test-case`、`apifox-test-scenario`、`apifox-branch` 等）；没有时按 `references/apifox-cli-map.md` 与 `apifox --help` |
+| **已有 Apifox skills**（可选） | CLI 命令与权限细节；没有时按 `references/apifox-cli.md` 与 `apifox --help` |
 
 判断与渲染的边界：测哪些接口、断言什么、用哪种凭证、哪步走 `customHttp`，全部由 Agent 写进 design 文件；渲染器只做无判断转换（查表、字段名换算、结构化），遇到未知结构**响亮失败**并打印 offending 条目，绝不静默降级。脚本不含任何项目常量（无固定路径、无固定 projectId、无固定 token 位置）。校验不过或脚本覆盖不了时，Skill 要求 Agent 回到真实源码/响应并向用户提问，而不是绕过校验。
 
@@ -102,6 +104,10 @@ node scripts/sync-apifox.mjs .apifox-agent --yes                     # 已审阅
 node scripts/sync-apifox.mjs .apifox-agent --assume-changed --yes    # 无新提交/无 Git 但确认改过接口
 node scripts/gen-case-payloads.mjs .apifox-agent                     # tests/design.json -> test-case-create payload
 node scripts/gen-scenario-payloads.mjs .apifox-agent [design 文件…]   # 场景 design -> test-scenario-update payload
+node scripts/apply-payloads.mjs .apifox-agent --cases --scenarios     # 只选需要的类型，确认后加 --yes
+node scripts/source-impact.mjs .apifox-agent                        # 已复核后加 --record
+node tests/benchmark.mjs                                           # 离线对比指令字符和合成复核范围
+node tests/cli-schema.mjs                                          # 本机 CLI 校验六类写入格式，所有远端操作使用模拟
 node tests/selftest.mjs                                              # 离线自测（不访问网络/云端）
 ```
 
@@ -111,20 +117,16 @@ node tests/selftest.mjs                                              # 离线自
 apifox-source-pipeline/
 ├─ SKILL.md                      # 入口：入口路由、8 个阶段、完成判据、红线、token 纪律
 ├─ references/
-│  ├─ preflight.md               # 预检、范围/权限/环境/测试数据确认
 │  ├─ source-analysis.md         # 源码侦察（同构模块差分阅读 + 相似性闸门）与 inventory 契约
 │  ├─ auth-analysis.md           # 鉴权发现：签发位置、guard 位置、探测与置信度
 │  ├─ dto-field-analysis.md      # 按 operation 的请求体字段裁决（DDL 优先、差分写法、必填/可空/排除）
-│  ├─ description-style.md       # 描述分层规范：证据留工作区、约定写一次、只写特有行为
 │  ├─ openapi-contract.md        # 编译、评审与 OpenAPI 3.0 约定
 │  ├─ incremental-sync.md        # 首次全量 + Git/diff + 确认后的增量同步
 │  ├─ test-design.md             # 结合业务语义的单接口测试设计
 │  ├─ scenario-design.md         # 多步场景 + 动态变量 + 鉴权注入 + customHttp 传输
-│  ├─ cli-schema-cheatsheet.md   # Apifox CLI payload 结构速查（浓缩版）
 │  ├─ local-stub.md              # 用户同意时的本地契约桩
-│  ├─ failure-triage.md          # 六类失败分诊
 │  ├─ pitfalls.md                # 32 条实战坑（含 Windows 控制台编码处理）
-│  └─ apifox-cli-map.md          # Apifox CLI 能力地图（细节指向官方 apifox-* skills）
+│  └─ apifox-cli.md              # CLI、执行器恢复和 payload 结构速查
 ├─ schemas/                      # config / inventory / auth-analysis / field-analysis / test-design / scenario-design
 ├─ scripts/                      # 校验/编译/diff/同步 + 用例与场景 payload 渲染器（零依赖）
 ├─ assets/                       # config 模板、workspace .gitignore

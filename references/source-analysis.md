@@ -1,44 +1,28 @@
-# Source Analysis · 从源码提取接口清单（Phase 1）
+# Phase 1 · 路由与原始模型
 
-目标：Agent 直接读代码，产出 `analysis/inventory.json`。只记事实（路径、方法、参数位置、模型字段、来源），语义裁剪留给 Phase 2（请求体字段裁决）与鉴权发现（`auth-analysis.md`）。
+`analysis/inventory.json` 只记录可核实的事实。按 `config.scope` 列出路由注册点，核实启用的配置、模块挂载、全局前缀、版本和网关改写。保留业务所需的登录、刷新等入口；框架自带的健康检查、文档、管理接口默认排除。已注释的路由不算部署，仍生效的旧接口标 `deprecated`。
 
-## 方法
+## 同构模块怎么少读
 
-1. **定位入口**：用 glob/rg 找路由与控制器；读 1–2 个代表性 Controller/DTO 了解项目风格，再按模块展开。
-2. **同构模块差分阅读（省 token 的关键）**：生成式代码（RuoYi/Nest CRUD scaffold 等）常有一批结构 95% 相同的模块，逐个全读等于把同一个控制器读 N 遍。正确做法是**便宜地验证相似，而不是假设相似**：
-   1. **代表模块深读**：第一个模块全量深读（Controller+domain+Service+Mapper），建立模式模板；
-   2. **相似性闸门**：其余模块先做一次 grep 级结构比对（方法数、注解模式、行数量级）；符合模板 → 定向扫描；不符合（手写逻辑、不同框架用法）→ 老老实实全读，正确性优先；
-   3. **定向扫描**（模板相似时只把这些载入上下文）：
-      - domain 的**字段声明区**（前 40-60 行：字段+注释+校验/序列化注解）——每个模块必读，它便宜且是字段裁决的直接证据；
-      - Service 的**业务规则信号**：grep `ServiceException|SecurityUtils|@Transactional|hasRole` 等，只读命中处上下文；
-      - Mapper XML 的 `<if test>` 条件与 insert 列清单（筛选参数与必填列所在）；
-      - Controller 的注解与方法签名（权限串、路径），方法体与模板一致就不读。
-   4. **样板验证防漏**：getter/setter 样板跳过前先验证——数 getter 总数 vs `return this.` 数，相等则样板确认；不等则定位非平凡 getter 读掉（防计算属性、getter 上挂 `@JsonIgnore`）。
-   5. 工作区记 `same-as: <代表模块>, deltas: {...}`（notes 或模型 notes 里），复用裁剪结论。
-3. **按用户范围过滤**：`config.scope` 的 include/exclude；框架自带接口（health、swagger、actuator、内部管理）默认不纳入文档，除非用户要求。登录/注册/验证码/刷新 Token 等鉴权入口始终纳入文档。
-4. **记录 `operationKey`**：固定 `"METHOD /full/path/{param}"`，与 `method`、`path` 完全一致；参数用 `{name}` 占位。`operationId` 可给稳定值。
-5. **参数**：`in` 只能是 `path|query|header|cookie`。记录 `name`、`type`（JSON Schema 风格：string/integer/number/boolean/array/object/file）、`required`、`nullable`、`description`、`example`、`constraints`、`sourceRef`。Spring 未加注解的复杂对象按 query 对象展开；`HttpServletRequest/Response` 等忽略；`@CurrentUser` 之类的注入参数不算客户端入参。
-6. **请求体**：`requestBody: { required, contentType, model }`，`model` 指向 `models` 里的类名；`multipart/form-data`、`application/x-www-form-urlencoded` 也写真实 contentType。字段细目放 `models`，Phase 2 再用 `field-analysis.json` 按接口裁决。
-7. **模型**：把请求体/查询对象引用到的类都列进 `models`。**模型字段是全流程唯一的字段定义源**（差分式 field-analysis 从这里继承 type/nullable/证据），所以每列尽量带 `sourceRef`；父类继承字段也要列出；泛型 `List<T>`/`T[]` 用 `type: array` + `items: {type, format?, model?}`；嵌套对象用 `type: object` + `model`；枚举标 `type: string` + `enum`（如果知道取值）；日期/时间用 `string` + `format: date|date-time`；文件用 `file`。类型拿不准可标 `unknown` 并在 `notes` 说明。
-8. **响应**：有把握就写 `responses`（status/description/contentType/schema/example），尤其是登录返回 token、统一包装、列表结构、错误信息；不确定可留空，由 `config.openapi.responseEnvelope` 兜底。读统一返回类和全局异常处理器，确定业务码/HTTP 状态码含义（写入 `config.openapi.responseEnvelope` 或 `responses`）。响应描述遵循 `description-style.md`：项目级约定写一次。
-9. **特殊接口**：SSE/WebSocket/流式接口 `streaming: true`、`produces` 类型写入 `responses`（如 `text/event-stream`）；文件上传标记 content type 与字段类型；被注释掉/已废弃的路由写 `deprecated` 或跳过并在 `notes` 说明。
-10. **来源证据**：每个 endpoint 带 `sourceRefs`（`相对路径:行号` 或方法名）；模型字段尽量带 `sourceRef`。**证据只留工作区，不写进接口/字段描述**（见 `description-style.md`）。
-11. **描述风格**：接口 description 只写权限串 + 特有业务行为，遵循 `references/description-style.md` 的两条判据。
+1. 代表模块完整追踪 Controller → DTO/父类 → Service → Mapper/SQL。记录结构、业务规则和证据路径。
+2. 逐模块对比路由、方法签名、注解、分支和调用。数量或行数相近不证明逻辑相同。核实模板部分后跳过相同的样板；手写逻辑、权限差异、异常分支、动态注册或比对不清时读全。
+3. 每个模块仍查字段声明、序列化注解、非平凡 getter/setter、Service 判空/身份/事务、Mapper 条件和写入列。`notes` 可记 `same-as` 与差异；不得复用别处的证据行号。
 
-## 各框架速查（按实际代码验证）
+## 定位绑定，只看当前框架
 
-| 框架 | 路由在哪 | 参数绑定 | DTO/校验 |
-|---|---|---|---|
-| Spring Boot MVC | `@RestController` + `@RequestMapping` + `@Get/Post/Put/Delete/PatchMapping` | `@PathVariable`、`@RequestParam`、`@RequestHeader`、`@CookieValue`、`@RequestBody`、未注解复杂对象按 query 绑定 | Lombok `@Data` 类、`@Valid` + Jakarta/`javax.validation`、`@JsonIgnore`/`@JsonProperty`/`@JsonFormat` |
-| Spring WebFlux | 注解同上或 RouterFunction | `@RequestBody`（Mono/Flux）、`ServerRequest` | 同上；SSE 返回 `Flux<ServerSentEvent<T>>` |
-| FastAPI | `APIRouter` / `@app.get/post/...` | 路径参数、`Query`、`Header`、`Cookie`、`Body`、Pydantic 模型、`Depends` | Pydantic `BaseModel` / `Field(alias, default, ...)`；`Annotated` |
-| NestJS | `@Controller` + `@Get/@Post/...` | `@Param`、`@Query`、`@Headers`、`@Body`、自定义 param decorator | DTO class + `class-validator`（`@IsNotEmpty`、`@IsOptional`…）、`ValidationPipe` |
-| Express | `router.get/post/...` | `req.params/query/body/headers/cookies`，中间件校验 | Joi/Zod/celebrate/class-transformer |
-| Go Gin/Echo | `router.Group` + `GET/POST/...` | `c.Param/Query/ShouldBind`；`Context` | struct tag `json:"x" binding:"required"` / `validate:"required"` |
+| 框架 | 入口和参数证据 |
+|---|---|
+| Spring MVC | 合并类和方法的 `RequestMapping` 及派生注解。核对 `PathVariable`、`RequestParam`、`RequestHeader`、`CookieValue`、`RequestBody`、`RequestPart`；复杂对象按实际 query/表单绑定展开。排除 Servlet 对象、`CurrentUser` 等注入项 |
+| WebFlux | 同上，另查 RouterFunction、ServerRequest、Mono/Flux 元素类型与 `produces` |
+| FastAPI | `include_router`、路径变量、Query/Header/Cookie/Body、Depends 链、Pydantic 别名和默认值 |
+| NestJS | 全局前缀、Controller、Param/Query/Headers/Body、自定义装饰器与 ValidationPipe |
+| Express | 按挂载顺序读 router、中间件、`req.params/query/body/headers/cookies` 及 Joi/Zod |
+| Gin/Echo | 路由组、Param/Query、Bind 的来源与顺序、struct 的 json/form/binding/validate 标签 |
 
-## 范围与完成判据
+## 落盘与覆盖
 
-- 范围内每个 Controller/路由都有 endpoint 条目；未纳入的写进 `notes` 或 `analysis/questions.md`。
-- 每个 `operationKey` 唯一且与 `method/path` 一致；每个 `requestBody.model` 都存在于 `models`。
-- 所有 endpoint 带 `sourceRefs`；读完登录/注册/鉴权入口（Phase 1 的鉴权发现紧接着按 `auth-analysis.md` 完成 `auth-analysis.json`）。
-- 不把猜测写进事实字段；未确定的标 `unknown` 或写入 `questions.md`。
+- 每个方法和实际路径组合一条 `endpoints[]`。唯一 `operationKey` 如 `GET /orders/{id}`，与大写 `method`、`path` 精确一致。填 `tag`、`summary`、稳定 `operationId`（可选）和 `sourceRefs`。同方法同路径按不同条件分派不能静默覆盖，先确认表达方式。
+- `params[]` 记录 `in`（path/query/header/cookie）、外部 `name`、`type`、必填、可空、约束、示例及 `sourceRef`。路径占位符逐个对应且必填。按真实 Content-Type 填 `requestBody: {required, contentType, model}`，区分 JSON、表单和 multipart。
+- `models` 包含引用的原始类、父类字段和嵌套类型。记录 `source`；各字段写 `name/type/nullable/sourceRef`。对象用 `model`，数组用 `items: {type, format?, model?}`，文件用 `file`。核对实际序列化名称。未知类型只作待查标记，不直接发布。
+- 读统一包装、异常处理器与业务返回分支；核实 HTTP 状态、业务码、分页、错误、响应类型。公共值写 `config.openapi.responseEnvelope`，例外写 `responses[]`。SSE 标 `streaming: true`，其他协议不伪装成 SSE。
+- 反查注册点与清单的差集，列出每个未纳入原因。核对模型引用、公开依据或 `authSchemeId`。`dependencies` 补齐未出现在证据里的依赖文件，包括公共路由、配置和查询实现；缓存不推断调用图。

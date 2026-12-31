@@ -19,7 +19,7 @@
 7. **`test-case-create` 的 `responseId` / `apiDetailId`**
    `apiDetailId` 必须用 Apifox 真实 endpoint id（`endpoint list`）；`responseId` 必须是该 endpoint `responses[]` 里的 id，不是响应组件 id。可省略 `responseId`。
 8. **直接创建场景不保存 steps**
-   `test-scenario create` 只建元数据；步骤要 `test-scenario update <id> --file`（或 import-steps）。先 `cli-schema get test-scenario-update`、生成并 `cli-schema validate` 再写。同名场景先 list 再 update，防止重复。
+   元数据创建与步骤写入分两次完成。查 `scenarios/applied.json`，已登记则通过 `apply-payloads.mjs --scenarios` 重跑；未登记先按 `apifox-cli.md` 核对孤儿。
 9. **场景绑定接口步骤里设置的 Header 不生效/被丢弃**
    原因：`bindType:"API"` 的步骤由 CLI 按接口定义重建参数，接口定义里没有的 Header 会被丢掉。处理：让 `build-openapi.mjs` 依据 `auth-analysis` 给受保护接口补上显式凭证参数（并重新导入文档），再写场景；不要在步骤里硬塞接口未定义的 Header。
 10. **场景绑定步骤自动补了 DTO 空字段**

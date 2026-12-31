@@ -1,6 +1,9 @@
 # 建议复制为 <项目根>/.apifox-agent/.gitignore
 # 可再生 / 运行期产物：不入库
 reports/
+tmp/
+sync/drift-report.md
+sync/server-bind.json
 tests/generated/
 scenarios/generated/
 sync/snapshots/
@@ -19,7 +22,11 @@ stub/.state/
 #   spec/openapi.json
 #   spec/endpoint-map.json
 #   tests/design.json
+#   tests/applied.json
 #   scenarios/design.json
+#   scenarios/applied.json
 #   sync/sync-state.json
+#   sync/cloud-snapshot.openapi.json
+#   sync/cloud-hash.json
 #   sync/baseline.openapi.json
 # 注意：不要把 .env、访问令牌、测试账号密码写入任何入库文件。

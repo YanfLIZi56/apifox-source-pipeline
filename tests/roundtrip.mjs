@@ -5,7 +5,7 @@
  *   CLI 升级后请重跑本脚本。
  *
  * 前置：apifox CLI 已登录。默认打在 drift 实验项目（勿删；与本 skill 真实项目隔离）。
- * 用法：node tests/roundtrip.mjs [--project <id>] [--branch <name>] [--spec <openapi.json>]
+ * 用法：node tests/roundtrip.mjs（仅内置夹具与指定 AI 实验分支）
  *
  * 覆盖（对应 plan 定稿的五组验证）：
  *   1. 同内容重复 import → export：规范化 hash 单向稳定；
@@ -19,7 +19,9 @@ import os from 'node:os';
 import path from 'node:path';
 import url from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { operationsOf, hashesOf, hashStable, diffText } from '../scripts/lib/drift.mjs';
+import { operationsOf, hashesOf, stableStringify, diffText } from '../scripts/lib/drift.mjs';
+import { readJson, writeJson } from '../scripts/lib/common.mjs';
+import { makeSpawnCli, parseLooseJsonOut } from '../scripts/lib/cli.mjs';
 
 const __dirname = path.dirname(url.fileURLToPath(import.meta.url));
 const SKILL_ROOT = path.resolve(__dirname, '..');
@@ -27,25 +29,14 @@ const args = process.argv.slice(2);
 const opt = (name, fallback) => { const i = args.indexOf(name); return i >= 0 && args[i + 1] ? args[i + 1] : fallback; };
 const PROJECT = opt('--project', '9194083');        // drift 实验项目（勿删）
 const BRANCH = opt('--branch', 'ai/20261231-from-main-roundtrip');
+if (PROJECT !== '9194083' || BRANCH !== 'ai/20261231-from-main-roundtrip' || args.includes('--spec')) throw new Error('仅允许实验项目的指定 AI 分支及内置夹具');
 const CLI = process.env.APIFOX_CLI || 'apifox';
 let failed = 0;
 const check = (cond, msg) => { if (cond) console.log('  ✓ ' + msg); else { failed++; console.log('  ✗ ' + msg); } };
 
-function quoteCmdArg(value) {
-  const v = String(value);
-  if (v === '') return '""';
-  if (!/[\s"&|<>^()%!]/.test(v)) return v;
-  return '"' + v.replace(/"/g, '""') + '"';
-}
-function spawnCli(cliArgs) {
-  const opts = { encoding: 'utf8', maxBuffer: 128 * 1024 * 1024 };
-  if (/\.(mjs|cjs|js)$/i.test(CLI) && fs.existsSync(CLI)) return spawnSync(process.execPath, [CLI, ...cliArgs], opts);
-  if (process.platform === 'win32') {
-    const line = [CLI, ...cliArgs].map(quoteCmdArg).join(' ');
-    return spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${line}"`], { ...opts, windowsVerbatimArguments: true });
-  }
-  return spawnSync(CLI, cliArgs, opts);
-}
+const spawnCli = makeSpawnCli(CLI);
+const branches = parseLooseJsonOut(spawnCli(['branch', 'list', '--project', PROJECT, '--type', 'ai']).stdout);
+if (!branches?.success || !branches.data.some(branch => String(branch.projectId) === PROJECT && branch.name === BRANCH && branch.isAiWritableBranch && !branch.isMain)) throw new Error('未确认可写 AI 实验分支，停止');
 const af = (cliArgs) => spawnCli([...cliArgs, '--project', PROJECT, '--branch', BRANCH]);
 const afJson = (cliArgs) => {
   const r = af(cliArgs);
@@ -56,15 +47,17 @@ const afJson = (cliArgs) => {
 
 /* ---- 准备 spec：默认从 selftest fixture 构建（含嵌套对象/约束/鉴权/流式，形态足够多样） ---- */
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'apifox-roundtrip-'));
-let SPEC_FILE = opt('--spec', null);
-if (!SPEC_FILE) {
-  const ws = path.join(tmp, '.apifox-agent');
+const ws = path.join(tmp, '.apifox-agent');
+const SPEC_FILE = path.join(ws, 'spec/openapi.json');
+{
   fs.mkdirSync(path.join(ws, 'analysis'), { recursive: true });
   fs.cpSync(path.join(SKILL_ROOT, 'tests/fixtures/sample/.apifox-agent/config.json'), path.join(ws, 'config.json'));
   fs.cpSync(path.join(SKILL_ROOT, 'tests/fixtures/sample/.apifox-agent/analysis'), path.join(ws, 'analysis'), { recursive: true });
   const b = spawnSync(process.execPath, [path.join(SKILL_ROOT, 'scripts/build-openapi.mjs'), ws], { encoding: 'utf8' });
   if (b.status !== 0) { console.error('✗ fixture spec 构建失败: ' + b.stdout + b.stderr); process.exit(1); }
-  SPEC_FILE = path.join(ws, 'spec/openapi.json');
+  const config = readJson(path.join(ws, 'config.json'));
+  Object.assign(config.apifox, { projectId: Number(PROJECT), branch: BRANCH, writeMode: 'ai-branch', environmentId: null });
+  writeJson(path.join(ws, 'config.json'), config);
 }
 const spec = JSON.parse(fs.readFileSync(SPEC_FILE, 'utf8'));
 /* 模块定位：import 按 info.title 落到同名模块，export 默认只导「默认模块」——必须定位目标模块（与 sync-apifox.exportCloudSpec 同规则） */
@@ -85,7 +78,7 @@ const exportTo = (file) => {
   if (MODULE_ID) cliArgs.push('--module-id', MODULE_ID);
   cliArgs.push('--output', file);
   const r = af(cliArgs);
-  if (!fs.existsSync(file)) throw new Error('export 未产出文件: ' + (r.stdout || r.stderr || '').slice(0, 300));
+  if (r.status !== 0 || !fs.existsSync(file) || parseLooseJsonOut(r.stdout)?.success === false) throw new Error('实验项目导出失败');
   return JSON.parse(fs.readFileSync(file, 'utf8'));
 };
 const importFile = (file) => {
@@ -99,17 +92,26 @@ console.log(`\n[roundtrip] 项目 ${PROJECT} 分支 ${BRANCH}（CLI: ${spawnCli(
 /* 1+2+3. import → export 稳定 / 往返稳定 / 与我方 spec 规范化等价 */
 console.log('\n[1] 首次 import + export');
 importFile(SPEC_FILE);
+try {
+  runTests();
+} finally {
+  writeJson(SPEC_FILE, spec);
+  importFile(SPEC_FILE);
+  fs.rmSync(tmp, { recursive: true, force: true });
+}
+
+function runTests() {
 const exp1 = exportTo(path.join(tmp, 'exp1.json'));
 const h1 = specHashes(exp1);
 importFile(SPEC_FILE); // 重复 import 同内容
 const exp2 = exportTo(path.join(tmp, 'exp2.json'));
 const h2 = specHashes(exp2);
-check(JSON.stringify(h1) === JSON.stringify(h2), '同内容重复 import → export 规范化 hash 单向稳定');
+check(stableStringify(h1) === stableStringify(h2), '同内容重复 import → export 规范化 hash 单向稳定');
 
 importFile(path.join(tmp, 'exp2.json')); // 往返：把导出再 import
 const exp3 = exportTo(path.join(tmp, 'exp3.json'));
 const h3 = specHashes(exp3);
-check(JSON.stringify(h1) === JSON.stringify(h3), '往返（export → import → export）hash 不变');
+check(stableStringify(h1) === stableStringify(h3), '往返（export → import → export）hash 不变');
 
 const hs = specHashes(spec);
 const mismatched = Object.keys(hs).filter((k) => hs[k] !== h1[k]);
@@ -154,7 +156,23 @@ check(hB['GET /orders/{id}'] === h1['GET /orders/{id}'], '空 description / 空�
 /* 5. 人工修改模拟：真实链路检出 drift */
 console.log('\n[3] 人工修改 → drift 检出（真实链路）');
 importFile(SPEC_FILE); // 云端恢复 spec 基线
-exportTo(path.join(tmp, 'exp-base.json'));
+const base = exportTo(path.join(tmp, 'exp-base.json'));
+const syncFile = name => path.join(ws, 'sync', name);
+writeJson(syncFile('cloud-snapshot.openapi.json'), base);
+writeJson(syncFile('cloud-hash.json'), specHashes(base));
+writeJson(syncFile('sync-state.json'), { projectId: PROJECT, branch: BRANCH });
+writeJson(syncFile('baseline.openapi.json'), spec);
+const sync = (...extra) => {
+  const result = spawnSync(process.execPath, [path.join(SKILL_ROOT, 'scripts/sync-apifox.mjs'), ws, '--assume-changed', '--yes', ...extra], { encoding: 'utf8' });
+  if (result.status !== 0) throw new Error((result.stdout + result.stderr).slice(-800));
+  return result.stdout;
+};
+const changed = structuredClone(spec);
+changed.paths['/auth/register'].post.summary += ' v2';
+writeJson(SPEC_FILE, changed);
+importFile(SPEC_FILE);
+check(sync().includes('增量导入] 0/1') && !fs.existsSync(syncFile('openapi-delta.json')), '中断重跑不重复导入');
+writeJson(SPEC_FILE, spec);
 const rList = afJson(['endpoint', 'list']);
 const list = Array.isArray(rList.json?.data) ? rList.json.data : [];
 const target = list.find((e) => String(e.method).toUpperCase() === 'POST' && e.path === '/auth/register');
@@ -162,6 +180,10 @@ if (!target) { console.log('  ✗ 找不到目标接口'); failed++; }
 else {
   const patch = path.join(tmp, 'human.json');
   fs.writeFileSync(patch, JSON.stringify({ description: '人工在网页端加的说明（roundtrip）' }, null, 2));
+  for (const command of [['get', 'endpoint-update'], ['validate', 'endpoint-update', '--file', patch]]) {
+    const result = parseLooseJsonOut(spawnCli(['cli-schema', ...command]).stdout);
+    if (!result?.success || (command[0] === 'validate' && !result.data.valid)) throw new Error('endpoint-update 校验失败');
+  }
   const rUpd = afJson(['endpoint', 'update', String(target.id), '--file', patch]);
   check(rUpd.ok && rUpd.json?.success, '模拟人工修改（endpoint update description）');
   const expH = exportTo(path.join(tmp, 'exp-human.json'));
@@ -170,10 +192,14 @@ else {
   check(hH['POST /auth/register'] !== hBase['POST /auth/register'], '规范化 hash 检出人工修改（description 不在剥离清单）');
   const d = diffText(operationsOf(JSON.parse(fs.readFileSync(path.join(tmp, 'exp-base.json'), 'utf8'))).get('POST /auth/register'), operationsOf(expH).get('POST /auth/register'));
   check(d.some((x) => x.includes('description')), '字段级 diff 定位到 description');
+  const skipped = sync();
+  check(skipped.includes('增量导入] 0/1') && fs.readFileSync(syncFile('drift-report.md'), 'utf8').includes('description') && readJson(syncFile('sync-state.json')).pendingDrift.includes('POST /auth/register'), '同步器跳过人工修改并报告字段差异');
+  changed.paths['/auth/register'].post.summary += ' v3';
+  writeJson(SPEC_FILE, changed);
+  const forced = sync('--force-drift', 'POST /auth/register');
+  check(forced.includes('覆盖人工修改') && readJson(syncFile('cloud-hash.json'))['POST /auth/register'] === specHashes(changed)['POST /auth/register'], '指定接口放行且回读一致');
 }
 
-/* 收尾：云端恢复 spec 基线（实验项目保持干净可复跑） */
-importFile(SPEC_FILE);
-fs.rmSync(tmp, { recursive: true, force: true });
+}
 console.log(failed ? `\n✗ roundtrip 失败 ${failed} 项（CLI 升级后剥清单可能失效，按上面 diff 修正 canonicalizer/剥离清单）` : '\n✓ roundtrip 全部通过（规范化清单在当前 CLI 版本下成立）');
 process.exit(failed ? 1 : 0);

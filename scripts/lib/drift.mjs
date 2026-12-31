@@ -21,7 +21,7 @@
 import crypto from 'node:crypto';
 
 const STRIP_KEY_RE = /^x-/i;
-const CONSTRAINT_KEYS = ['pattern', 'minLength', 'maxLength', 'minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'minItems', 'maxItems', 'uniqueItems', 'multipleOf', 'default'];
+const CONSTRAINT_KEYS = ['$ref', 'pattern', 'minLength', 'maxLength', 'minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'minItems', 'maxItems', 'uniqueItems', 'multipleOf', 'default', 'minProperties', 'maxProperties', 'discriminator', 'readOnly', 'writeOnly', 'deprecated'];
 
 /** 递归排序 key 的稳定序列化（与 key 顺序无关） */
 export function stableStringify(v) {
@@ -51,6 +51,8 @@ export function canonicalSchema(s) {
     out.properties = props;
   }
   if (s.items !== undefined) out.items = canonicalSchema(s.items);
+  for (const key of ['oneOf', 'allOf', 'anyOf']) if (Array.isArray(s[key])) out[key] = s[key].map(canonicalSchema);
+  for (const key of ['not', 'additionalProperties']) if (s[key] !== undefined) out[key] = canonicalSchema(s[key]);
   for (const k of CONSTRAINT_KEYS) if (s[k] !== undefined) out[k] = s[k];
   if (s.example !== undefined) out.example = s.example;
   return out;
@@ -72,11 +74,13 @@ function canonicalMedia(m) {
   if (m.schema !== undefined) mo.schema = canonicalSchema(m.schema);
   if (typeof m.description === 'string' && m.description !== '') mo.description = m.description;
   if (m.example !== undefined) mo.example = m.example;
+  if (m.examples && Object.keys(m.examples).length) mo.examples = m.examples;
   return mo;
 }
 
 function canonicalResponse(r) {
   const out = { description: typeof r.description === 'string' ? r.description : '' };
+  if (r.$ref) out.$ref = r.$ref;
   if (r.headers && typeof r.headers === 'object' && Object.keys(r.headers).length) out.headers = r.headers; // 空对象为 import 注入
   if (r.content && typeof r.content === 'object') {
     const content = {};
@@ -104,6 +108,8 @@ export function canonicalOperation(op) {
   if (params.length) out.parameters = params;
   if (op.requestBody && typeof op.requestBody === 'object') {
     const rb = { required: op.requestBody.required !== false };
+    if (op.requestBody.description) rb.description = op.requestBody.description;
+    if (op.requestBody.$ref) rb.$ref = op.requestBody.$ref;
     if (op.requestBody.content && typeof op.requestBody.content === 'object') {
       const content = {};
       for (const ct of Object.keys(op.requestBody.content)) content[ct] = canonicalMedia(op.requestBody.content[ct] || {});
@@ -155,17 +161,17 @@ export const FORCE_TYPE = {
   'conflict-resurrect': '复活人工删除',
 };
 
-export function classifyDelta({ deltaKeys, cloudHashes, snapHashes, expectedHashes, forceKeys }) {
+export function classifyDelta({ deltaKeys, cloudHashes, snapHashes, expectedHashes, forceKeys, pending = new Set() }) {
   const forced = forceKeys instanceof Set ? forceKeys : new Set(forceKeys || []);
   return deltaKeys.map((key) => {
     const hc = cloudHashes[key] ?? null;
     const hs = snapHashes[key] ?? null;
     const he = expectedHashes[key] ?? null;
     let state;
-    if (hc === null) state = hs === null ? 'new' : 'conflict-resurrect';
+    if (hc === null) state = hs === null && !pending.has(key) ? 'new' : 'conflict-resurrect';
+    else if (hc === he) state = 'already-written';
     else if (hs === null) state = 'conflict-create';
-    else if (hc === hs) state = 'clean';
-    else if (he !== null && hc === he) state = 'already-written';
+    else if (hc === hs && !pending.has(key)) state = 'clean';
     else state = 'drift';
     const entry = { key, state };
     if (forced.has(key) && FORCE_TYPE[state]) {

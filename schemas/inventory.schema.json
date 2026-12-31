@@ -99,6 +99,7 @@
         },
         "responses": { "type": "array", "items": { "$ref": "#/$defs/Response" } },
         "sourceRefs": { "type": "array", "items": { "type": "string" } },
+        "dependencies": { "type": "array", "items": { "type": "string", "minLength": 1 } },
         "notes": { "type": "string" }
       },
       "additionalProperties": true

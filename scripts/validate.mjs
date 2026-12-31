@@ -8,14 +8,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { validateSchema } from './lib/schema.mjs';
-import { SKILL_ROOT, parseArgs, readJson, loadSchemas, collectTemplates, nonEmptyStringArray, printErrors, resolveFieldAnalysis } from './lib/common.mjs';
+import { scenarioFiles, parseArgs, readJson, loadSchemas, collectTemplates, nonEmptyStringArray, printErrors, resolveFieldAnalysis } from './lib/common.mjs';
 
 export function validateWorkspace(workspaceDir, { quiet = false } = {}) {
   const ws = path.resolve(workspaceDir);
   const errors = [], warnings = [];
   const summary = { endpoints: 0, models: 0, authSchemes: 0, requestBodyOperations: 0, includedFields: 0, excludedFields: 0, testCases: 0, skipped: 0, scenarioName: null, scenarioSteps: 0 };
   const schemas = loadSchemas();
-  const rel = (p) => path.relative(ws, p).replace(/\\/g, '/') || '.';
   if (!fs.existsSync(ws)) {
     return { workspace: ws, errors: [`工作区不存在：${ws}`], warnings, summary };
   }
@@ -47,6 +46,14 @@ export function validateWorkspace(workspaceDir, { quiet = false } = {}) {
   const endpoints = Array.isArray(inventory.endpoints) ? inventory.endpoints : [];
   const endpointsByKey = new Map();
   summary.models = Object.keys(models).length;
+  for (const [name, model] of Object.entries(models)) {
+    const seen = new Set();
+    for (const field of Array.isArray(model?.fields) ? model.fields : []) {
+      if (!field?.name) continue;
+      if (seen.has(field.name)) errors.push(`inventory.models.${name}: 字段 ${field.name} 重复`);
+      seen.add(field.name);
+    }
+  }
   summary.endpoints = endpoints.length;
   for (const ep of endpoints) {
     if (!ep || typeof ep !== 'object') continue;
@@ -55,11 +62,14 @@ export function validateWorkspace(workspaceDir, { quiet = false } = {}) {
     if (endpointsByKey.has(key)) errors.push(`inventory: operationKey 重复：${key}`);
     endpointsByKey.set(key, ep);
     const seenParams = new Set();
+    const placeholders = new Set(Array.from(String(ep.path).matchAll(/\{([^{}]+)\}/g), match => match[1]));
     for (const p of ep.params || []) {
-      const pk = `${p.in}:${p.name}`;
+      const pk = `${p.in}:${p.in === 'header' ? String(p.name).toLowerCase() : p.name}`;
       if (seenParams.has(pk)) errors.push(`inventory ${key}: 参数 ${pk} 重复`);
       seenParams.add(pk);
+      if (p.in === 'path' && (!placeholders.has(p.name) || p.required === false)) errors.push(`inventory ${key}: 路径参数 ${p.name} 必须匹配占位符且必填`);
     }
+    for (const name of placeholders) if (!seenParams.has(`path:${name}`)) errors.push(`inventory ${key}: 缺少路径参数 ${name}`);
     if (!nonEmptyStringArray(ep.sourceRefs)) errors.push(`inventory ${key}: 缺少 sourceRefs（每个 endpoint 至少一条源码证据，如 文件:行号）`);
     const modelName = ep.requestBody?.model;
     if (ep.requestBody && modelName && !models[modelName]) errors.push(`inventory ${key}: requestBody.model "${modelName}" 不在 models 中`);
@@ -218,22 +228,27 @@ export function validateWorkspace(workspaceDir, { quiet = false } = {}) {
     }
   }
 
-  /* ---------- 可选：scenarios/design.json ---------- */
-  const scenario = read('scenarios/design.json', false);
-  if (scenario) {
-    schemaCheck('scenario-design', 'scenarios/design.json', scenario);
-    summary.scenarioName = scenario.name || '';
+  const scenarios = new Map();
+  const scenarioIds = new Set();
+  for (const file of scenarioFiles(ws)) {
+    const scenario = read(file, true);
+    schemaCheck('scenario-design', file, scenario);
+    if (!scenario) continue;
+    scenarios.set(file, scenario);
+    const id = scenario.id ?? `scenario-${path.basename(file, '.json').replace(/^design-?/, '') || 'main'}`;
+    if (scenarioIds.has(id)) errors.push(`${file}: 场景 id 重复：${id}`);
+    scenarioIds.add(id);
     const steps = Array.isArray(scenario.steps) ? scenario.steps : [];
-    summary.scenarioSteps = steps.length;
+    summary.scenarioSteps += steps.length;
     const stepIds = new Set();
     const available = new Set((Array.isArray(scenario.variables) ? scenario.variables : []).map((v) => v && v.name).filter(Boolean));
     for (const st of steps) {
       if (!st || typeof st !== 'object') continue;
-      if (stepIds.has(st.id)) errors.push(`scenarios/design.json: 步骤 id 重复：${st.id}`);
+      if (stepIds.has(st.id)) errors.push(`${file}: 步骤 id 重复：${st.id}`);
       stepIds.add(st.id);
       const ep = endpointsByKey.get(st.operation);
-      if (!ep) errors.push(`scenarios/design.json 步骤 ${st.id}: 接口不存在 ${st.operation}`);
-      const where = `scenarios/design.json 步骤 ${st.id}(${st.name || ''})`;
+      if (!ep) errors.push(`${file} 步骤 ${st.id}: 接口不存在 ${st.operation}`);
+      const where = `${file} 步骤 ${st.id}(${st.name || ''})`;
       // 1) 模板变量必须先有来源
       const tpl = collectTemplates(st.request, new Set());
       for (const name of tpl) if (!available.has(name)) errors.push(`${where}: 引用了尚未提取的变量 {{${name}}}`);
@@ -268,6 +283,8 @@ export function validateWorkspace(workspaceDir, { quiet = false } = {}) {
     }
   }
 
+  const scenario = scenarios.get('scenarios/design.json') ?? null;
+  summary.scenarioName = scenarios.size > 1 ? `共 ${scenarios.size} 个` : scenarios.values().next().value?.name || null;
   if (!quiet) {
     printErrors('校验失败', errors, warnings);
   }

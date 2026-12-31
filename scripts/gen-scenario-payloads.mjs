@@ -25,6 +25,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs, readJson } from './lib/common.mjs';
+import { beginBatch } from './lib/render-batch.mjs';
 import { loudDie, resolveScript, buildAssertion, buildExtractor, buildCustomScript, paramArrays, buildRequestBody, passThroughRaw, mergeProcessors } from './lib/payloads.mjs';
 
 const TRANSPORTS = new Set(['bound', 'customHttp']);
@@ -43,6 +44,8 @@ function buildPlainUrl(baseUrl, urlPath, pathParams, query, where) {
 
 function main() {
   const { workspace: WS, opts, pos } = parseArgs(process.argv.slice(2));
+  const outDir = path.resolve(opts.out || path.join(WS, 'tmp', 'test-scenario-update'));
+  const batch = beginBatch(WS, outDir, 'test-scenario');
   const config = readJson(path.join(WS, 'config.json'));
   const endpointMap = readJson(path.join(WS, 'spec/endpoint-map.json'));
   const PROJECT = config.apifox?.projectId;
@@ -51,11 +54,10 @@ function main() {
 
   const designFiles = pos.filter((p) => String(p).endsWith('.json') && !String(p).endsWith('config.json'));
   const files = designFiles.length ? designFiles.map((f) => path.resolve(WS, f)) : [path.join(WS, 'scenarios/design.json')];
-  const outDir = path.resolve(opts.out || path.join(WS, 'tmp', 'test-scenario-update'));
-  fs.mkdirSync(outDir, { recursive: true });
 
   for (const designFile of files) {
     if (!fs.existsSync(designFile)) loudDie(`找不到 design 文件 ${designFile}`);
+    batch.include(designFile);
     const design = readJson(designFile);
     if (!design.name || !Array.isArray(design.steps)) loudDie(`${designFile}: 缺少 name 或 steps`, { name: design.name });
 
@@ -120,13 +122,8 @@ function main() {
 
     const payload = { name: design.name, description: design.description, priority: design.priority, steps };
     const base = path.basename(designFile, '.json').replace(/^design-?/, '') || 'main';
-    const outFile = path.join(outDir, `scenario-${base}.json`);
-    fs.writeFileSync(outFile, JSON.stringify(payload, null, 2) + '\n');
-    console.log(`${design.name} -> ${outFile}（${steps.length} 步）`);
+    batch.add(design.id ?? `scenario-${base}`, `scenario-${base}.json`, payload);
   }
-  console.log('后续步骤（判断与执行归 agent）：');
-  console.log('  apifox cli-schema validate test-scenario-update --file <payload>');
-  console.log(`  apifox test-scenario create --project ${PROJECT} [--branch <branch>] --name <name> --folder-id 0 --priority <n>   # 元数据`);
-  console.log(`  apifox test-scenario update <scenarioId> --project ${PROJECT} [--branch <branch>] --file <payload>               # 步骤`);
+  batch.finish();
 }
 if (import.meta.url === pathToFileURL(process.argv[1]).href) main();

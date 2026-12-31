@@ -25,7 +25,7 @@
   - 用 Apifox 前置脚本/夹具先登录（能动态获取就用它，避免 Token 过期）；
   - 依赖登录链路的接口放进多步场景（Phase 6）。
 - 绝不写死某个项目的 `userId` 查询参数当作鉴权，除非 `auth-analysis` 明确说明它就是该项目的鉴权机制；源码明确校验了凭证的，安全用例要测缺/错凭证。
-- 用例互相独立、可重复执行：会写数据的用例用独立测试数据（随机手机号/唯一后缀/专用测试账号），写明 `fixtures` 与 `cleanup`；每次运行前重置/清理由测试环境或桩提供；没有环境时按 `preflight` 的本地桩约定准备。
+- 用例独立且可重跑。写操作用专用数据和唯一后缀，写明 `fixtures` 与 `cleanup`。无环境时按 Phase 0 确认是否使用本地桩。
 - 测试数据/账号：优先用户提供；注册可用时可自注册专用账号；验证码/短信绕不过就列入 `questions.md` 问用户。
 
 ## 断言规则
@@ -77,9 +77,9 @@
    - `categoryId` 从 `config.apifox.categories` 查表——缺哪个分类 ID 脚本会响亮失败并提示先 `apifox test-case category --project <id>`；`apiDetailId` 从 `spec/endpoint-map.json` 查表。
    - 受保护用例的前置登录等脚本在 design 里声明：顶层 `scripts` 映射 + 用例 `preScript: "<映射键或内联脚本文本>"`——用哪种凭证、怎么取，是判断，归 design。
    - 逃生舱：用例 `raw: { preProcessors/postProcessors }` 原样透传（脚本不认识的 processor 写这里）；脚本遇到未知结构**响亮失败**并打印 offending 条目，绝不静默降级——修 design 或为该条手写 payload。
-2. 逐个 payload 先 `apifox cli-schema validate test-case-create --file ...`，再 create/update（`apiDetailId`/`categoryId` 已由渲染器填好）。同名用例先查再 update/create（先 `test-case list`）；不要重复创建。写入前确认一次。
+2. 只用 `node <skill>/scripts/apply-payloads.mjs .apifox-agent --cases` 预检，确认后追加 `--yes`。保持 `id` 稳定，登记表为 `tests/applied.json`，收养见 `apifox-cli.md`。
 3. 运行：`apifox test-case run <id> --project <id> -e <env> [--branch ...] -r "cli,html,json"`；实际环境区分真实测试环境与本地桩；报告写入 `reports/`。
-4. 失败按 `references/failure-triage.md` 处理；需要调整断言时说明原因并让用户知道。
+4. 失败按 `SKILL.md` Phase 5 分诊，保留断言和脱敏证据。
 
 
 ## 完成判据
