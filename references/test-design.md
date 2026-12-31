@@ -21,7 +21,7 @@
 ## 鉴权与夹具
 
 - 受保护接口的单接口用例：按 `auth-analysis.json` 决定凭证方式。可以是：
-  - 在测试环境/桩里预先获取的测试 Token/ Cookie，存入环境变量或 `tests/design.json.variables`（不写真实密码/密钥进文件）；
+  - 由授权测试环境在运行时提供凭证；`variables` 只声明变量名，请求用 `{{name}}` 占位，不写真实值；
   - 用 Apifox 前置脚本/夹具先登录（能动态获取就用它，避免 Token 过期）；
   - 依赖登录链路的接口放进多步场景（Phase 6）。
 - 绝不写死某个项目的 `userId` 查询参数当作鉴权，除非 `auth-analysis` 明确说明它就是该项目的鉴权机制；源码明确校验了凭证的，安全用例要测缺/错凭证。
@@ -43,7 +43,7 @@
 ```json
 {
   "generatedAt": "2026-...",
-  "variables": [{ "name": "app_token", "value": "fixture-token", "note": "由测试环境/前置步骤提供" }],
+  "variables": [{ "name": "test_password" }],
   "skipped": [{ "operation": "GET /reports/stream", "reason": "SSE 流式响应，不做普通 JSON 断言" }],
   "testCases": [
     {
@@ -52,7 +52,7 @@
       "operation": "POST /login/account",
       "category": "positive",
       "intents": ["happy-path", "auth"],
-      "request": { "body": { "account": "demo", "password": "******" } },
+      "request": { "body": { "account": "demo", "password": "{{test_password}}" } },
       "extract": [{ "variable": "login_token", "subject": "responseJson", "expression": "$.data.access_token" }],
       "expect": { "httpStatus": 200, "assertions": [
         { "subject": "responseJson", "path": "$.code", "comparison": "equal", "value": "0" },
@@ -65,7 +65,7 @@
 }
 ```
 
-- 模板变量 `{{name}}` 必须在顶层 `variables` 或本用例 `extract` 中声明，`validate.mjs` 会检查。
+- 请求只能引用顶层 `variables`；响应断言还可引用本用例 `extract` 提取的变量。
 - `category` 对应 Apifox 分类：`positive→正向`、`negative→负向`、`boundary→边界值`、`security→安全性`、`other→其他`；`intents` 记录更细的测试类型（idempotency、state-transition、data-isolation 等）。分类 ID 从 `config.apifox.categories` 取（由 `apifox test-case category --project <id>` 获取）。
 
 ## 转成 Apifox 并执行
@@ -78,7 +78,7 @@
    - 受保护用例的前置登录等脚本在 design 里声明：顶层 `scripts` 映射 + 用例 `preScript: "<映射键或内联脚本文本>"`——用哪种凭证、怎么取，是判断，归 design。
    - 逃生舱：用例 `raw: { preProcessors/postProcessors }` 原样透传（脚本不认识的 processor 写这里）；脚本遇到未知结构**响亮失败**并打印 offending 条目，绝不静默降级——修 design 或为该条手写 payload。
 2. 只用 `node <skill>/scripts/apply-payloads.mjs .apifox-agent --cases` 预检，确认后追加 `--yes`。保持 `id` 稳定，登记表为 `tests/applied.json`，收养见 `apifox-cli.md`。
-3. 运行：`apifox test-case run <id> --project <id> -e <env> [--branch ...] -r "cli,html,json"`；实际环境区分真实测试环境与本地桩；报告写入 `reports/`。
+3. 运行：`apifox test-case run <id> --project <id> -e <env> [--branch ...]`。只记录脱敏摘要，区分测试环境与本地桩；无法保证输出不含凭证时先停止。
 4. 失败按 `SKILL.md` Phase 5 分诊，保留断言和脱敏证据。
 
 

@@ -35,7 +35,7 @@
    - 步骤前置脚本同样走顶层 `scripts` 映射 + `step.preScript`（如场景首步生成唯一时间戳 `biz_ts`）。
    - 逃生舱：`step.raw = { preProcessors/postProcessors }` 原样透传；未知结构响亮失败并打印 offending 步骤。
 3. 只用 `node <skill>/scripts/apply-payloads.mjs .apifox-agent --scenarios` 预检，确认后加 `--yes`。元数据创建后立即登记，再写完整步骤。
-4. 运行：`apifox test-scenario run <scenarioId> --project <id> -e <envId> [--branch ...] -r "cli,html,json" --out-dir reports`。
+4. 运行：`apifox test-scenario run <scenarioId> --project <id> -e <envId> [--branch ...]`。只记录脱敏摘要，无法保证输出不含凭证时先停止。
 5. 更新前用 `test-scenario get <id> --with-case-detail` 核对完整内容。稳定 `id` 对应 `scenarios/applied.json`；省略则使用渲染文件基名，如 `scenario-main`，不要随意更换文件名。
 
 

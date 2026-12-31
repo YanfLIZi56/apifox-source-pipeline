@@ -7,7 +7,7 @@
 | 预检 | `--version`、`project get <id>`、`project settings get`、`branch list --type all`、`environment list` |
 | 查真实 ID | `endpoint list`、`endpoint get <id>`、`test-case category`；若分页必须查完 |
 | 核对已有内容 | `test-case get <id>`、`test-scenario get <id> --with-case-detail` |
-| 执行 | `test-case run <id> -e <envId>` 或 `test-scenario run <id> -e <envId>`；必要时加 `-r "cli,html,json" --out-dir <安全目录>`，只提取脱敏 `result.failures` |
+| 执行 | `test-case run <id> -e <envId>` 或 `test-scenario run <id> -e <envId>`；只记录脱敏摘要，无法保证输出不含凭证时先停止 |
 
 文档走 `sync-apifox.mjs`。环境 `baseUrls` 需覆盖 default 和目标服务，检查 `serverId` 与环境 ID，防止请求落到错误环境或 `http:///`。
 

@@ -14,7 +14,9 @@ import path from 'node:path';
 import url from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { diffOpenApi } from '../scripts/openapi-diff.mjs';
+import { loadSchemas } from '../scripts/lib/common.mjs';
 import { DRIFT_FIELDS, canonicalOperation, hashStable, normalizeOperationKey } from '../scripts/lib/drift.mjs';
+import { validateSchema } from '../scripts/lib/schema.mjs';
 
 const __dirname = path.dirname(url.fileURLToPath(import.meta.url));
 const skillRoot = path.resolve(__dirname, '..');
@@ -835,11 +837,42 @@ try {
     'openapi-contract', 'pitfalls', 'scenario-design', 'source-analysis', 'test-design'].map(name => `${name}.md`);
   check(skill.length <= 12000, `入口 ${skill.length} 字符，不超过硬上限`);
   check(JSON.stringify(refs) === JSON.stringify(expected), '参考文件严格为预定 10 份');
-  const phase5 = skill.split('### Phase 5')[1]?.split('### Phase 6')[0] || '';
+  const frontmatter = skill.match(/^---\n([\s\S]*?)\n---\n/)?.[1] || '';
+  const description = frontmatter.match(/^description: (.+)$/m)?.[1] || '';
+  const intents = ['把项目接口写到 Apifox', '补接口文档', '分析复杂 DTO 请求体字段', '生成接口测试用例',
+    '做多步场景用例', '增量同步接口文档', '分析接口变更影响'];
+  const missingIntents = intents.filter(intent => !description.includes(intent));
+  check(!missingIntents.length, `description 覆盖七类触发意图，缺失：${missingIntents.join('、') || '无'}`);
+  const phases = Object.fromEntries(skill.split(/^### /m).slice(1)
+    .filter(section => /^Phase \d+ /.test(section)).map(section => [section.split(' ')[1], section]));
+  const criteria = [
+    ['config.json', '授权', 'questions.md'], ['路由', '公开', 'authSchemeId', '源码证据'],
+    ['嵌套', 'fields', 'excluded', '证据', 'validate', '退出码为 0'], ['spec/openapi.json', '源码', 'source-impact --record'],
+    ['导出时间', '快照来源', '回读', 'pendingDrift'], ['validate', '断言', '依据', 'reports/run-summary.md', '跳过原因'],
+    ['validate', '先提取后使用', '凭证注入', '步骤数'], ['实测', '本地桩', '源码推断', '未覆盖', '残留'],
+  ];
+  check(/未达完成判据.*停止/.test(skill), '判据不满足时停止后续操作');
+  criteria.forEach((required, index) => {
+    const gate = phases[index]?.split('完成判据：')[1] || '';
+    const missing = required.filter(item => !gate.includes(item));
+    check(!missing.length, `Phase ${index} 完成判据${missing.length ? `缺少：${missing.join('、')}` : '齐全'}`);
+  });
+  const safety = phases[0] || '';
+  check(['不碰生产', '不泄露凭证', 'token', 'Cookie', '密码', '密钥', '不得写入', '工作区', '日志', '报告', '聊天',
+    '占位符', '探测结果脱敏', '只记录位置', '字段名', 'Cookie 名'].every(item => safety.includes(item)), '预检明确凭证禁写范围、示例与探测白名单');
+  check(/本轮 `--plan-only` 输出末行.*--confirm-risk=.*原样追加.*没有就不传/.test(phases[4]),
+    '风险参数只来自本轮计划末行，缺省不传');
+  const phase5 = phases[5] || '';
   check(['环境/配置', '夹具/数据', '用例/断言', '鉴权机制判断错误', '契约/文档不一致', '真实缺陷', '保留原断言',
     'reports/run-summary.md'].every(item => phase5.slice(0, 1300).includes(item)), '六类分诊、断言与报告要求紧邻 Phase 5');
-  check(['代码库主人测试', '同框架迁移测试', '不碰生产', '不泄露凭证', '唯一写入口', 'apply-payloads.mjs',
-    'source-impact --record'].every(item => skill.includes(item)), '关键规范保留在入口');
+  check(['代码库主人测试', '同框架迁移测试'].every(item => phases[2]?.includes(item))
+    && phase5.includes('唯一写入口') && phase5.includes('apply-payloads.mjs'), '描述判据与唯一写入口在对应阶段');
+  const designGuide = fs.readFileSync(path.join(refDir, 'test-design.md'), 'utf8');
+  const example = JSON.parse(designGuide.match(/```json\s*([\s\S]*?)```/)?.[1] || '{}');
+  const password = example.testCases?.[0]?.request?.body?.password;
+  check(!validateSchema(example, loadSchemas()['test-design']).length
+    && example.variables?.some(variable => password === `{{${variable.name}}}` && !('value' in variable)),
+    '测试设计示例符合 schema，密码引用已声明的运行时变量，不落值');
   const docs = [skill, ...[...refs.map(name => `references/${name}`), 'README.md', 'README.en.md']
     .map(name => fs.readFileSync(path.join(skillRoot, name), 'utf8'))].join('\n');
   check(!/(?:description-style|preflight|failure-triage|cli-schema-cheatsheet|apifox-cli-map)\.md|test-(?:scenario|case) (?:create|update)\b/.test(docs), '无失效引用或直接写入指令');
