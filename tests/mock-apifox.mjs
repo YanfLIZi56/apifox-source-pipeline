@@ -47,6 +47,8 @@ if (process.env.MOCK_FAIL === args.slice(0, 2).join(' ') || process.env.MOCK_FAI
   process.exitCode = 1;
 } else if (cmd === '--version') {
   process.stdout.write('mock-apifox 0.0.0\n');
+} else if (cmd === 'branch' && sub === 'list') {
+  done({ success: true, data: [{ name: 'ai/20261231-from-main-roundtrip', projectId: 9194083, isAiWritableBranch: true, isMain: false }] });
 } else if (cmd === 'import') {
   const file = opt('--file');
   const spec = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -116,6 +118,9 @@ if (process.env.MOCK_FAIL === args.slice(0, 2).join(' ') || process.env.MOCK_FAI
     }
     const spec = { openapi: '3.0.1', info: { title: 'Mock Project', version: '1.0.0' }, paths, components: { schemas: {}, responses: {}, securitySchemes: {} }, servers: [] };
     fs.mkdirSync(path.dirname(outFile), { recursive: true });
+    if (process.env.MOCK_ROUNDTRIP_DIFF && st.calls.filter(call => call[0] === 'export').length === 2) {
+      spec.paths['/auth/register'].post.summary = 'sensitive-fixture-value';
+    }
     fs.writeFileSync(outFile, JSON.stringify(spec, null, 2) + '\n', 'utf-8');
     done({ success: true, data: { exported: Object.keys(st.endpoints).length } });
   }

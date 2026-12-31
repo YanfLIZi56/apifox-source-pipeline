@@ -6,18 +6,10 @@
  */
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { listOperations, stableStringify as stable } from './lib/drift.mjs';
+export { listOperations };
 
-const METHODS = ['get', 'post', 'put', 'delete', 'patch', 'head', 'options'];
 const CONSTRAINT_KEYS = ['minLength', 'maxLength', 'pattern', 'minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'multipleOf', 'minItems', 'maxItems', 'uniqueItems', 'default'];
-const stable = (v) => JSON.stringify(v);
-
-export function listOperations(spec) {
-  const ops = new Map();
-  for (const [p, item] of Object.entries(spec.paths || {})) {
-    for (const m of METHODS) if (item && item[m]) ops.set(`${m.toUpperCase()} ${p}`, item[m]);
-  }
-  return ops;
-}
 
 function resolveSchema(spec, schema) {
   let s = schema;

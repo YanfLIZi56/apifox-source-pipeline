@@ -8,7 +8,9 @@ import { createRequire } from 'node:module';
 import { SKILL_ROOT, readJson, writeJson } from '../scripts/lib/common.mjs';
 
 const baseline = 'c953f92';
+const previousVersion = '33fa3e1';
 const tokenizer = process.argv[2] && createRequire(import.meta.url)(path.resolve(process.argv[2])).getEncoding('o200k_base');
+const measure = text => tokenizer ? tokenizer.encode(text).length : text.length;
 const lengths = new Map();
 function requiredReading(previous, references) {
   const files = new Set(['SKILL.md', ...references.map(name => `references/${name}.md`)]);
@@ -17,10 +19,10 @@ function requiredReading(previous, references) {
     const key = `${previous}:${file}`;
     if (!lengths.has(key)) {
       const text = previous
-        ? execFileSync('git', ['show', `${baseline}:${file}`], { cwd: SKILL_ROOT, encoding: 'utf8' })
+        ? execFileSync('git', ['show', `${previous}:${file}`], { cwd: SKILL_ROOT, encoding: 'utf8' })
         : fs.readFileSync(path.join(SKILL_ROOT, file), 'utf8');
       const normalized = text.replaceAll('\r\n', '\n');
-      lengths.set(key, tokenizer ? tokenizer.encode(normalized).length : normalized.length);
+      lengths.set(key, measure(normalized));
     }
     count += lengths.get(key);
   }
@@ -28,11 +30,12 @@ function requiredReading(previous, references) {
 }
 
 function compare(name, before, after) {
-  const oldSize = requiredReading(true, before);
+  const oldSize = requiredReading(baseline, before);
+  const previousSize = requiredReading(previousVersion, after);
   const newSize = requiredReading(false, after);
-  console.log(`${name}: ${oldSize} -> ${newSize} (-${((1 - newSize / oldSize) * 100).toFixed(1)}%)`);
+  console.log(`${name}: ${oldSize} -> ${previousSize} -> ${newSize} (累计 -${((1 - newSize / oldSize) * 100).toFixed(1)}%，本轮 -${((1 - newSize / previousSize) * 100).toFixed(1)}%)`);
 }
-console.log(`LF 指令${tokenizer ? ' token (o200k_base)' : '字符'} ${baseline} -> 当前；不计可选排障、源码、工具调用和回复，不等同整轮模型 token`);
+console.log(`LF 指令${tokenizer ? ' token (o200k_base)' : '字符'} ${baseline} -> ${previousVersion} -> 当前；不计可选排障、源码、工具调用和回复，不等同整轮模型 token`);
 const analysis = ['source-analysis', 'auth-analysis', 'dto-field-analysis', 'openapi-contract'];
 const original = ['preflight', ...analysis, 'description-style'];
 compare('入口', [], []);
@@ -67,7 +70,14 @@ try {
   fs.appendFileSync(path.join(root, 'route-42.js'), 'export const version = 2;\n');
   const partial = run();
   assert.deepEqual(report().operations, ['GET /items/42']);
+  const focusText = fs.readFileSync(path.join(workspace, 'tmp/source-focus.json'), 'utf8');
+  const focus = JSON.parse(focusText);
+  assert.deepEqual(focus.endpoints, [endpoints[42]]);
+  assert.deepEqual(focus.changed, ['route-42.js']);
+  const full = measure(JSON.stringify({ endpoints, models: {}, schemes: [], fields: [] }));
+  const scoped = measure(focusText);
   console.log(`合成独立路由，复核范围：${hit} (${hit.length} 字符)；${partial} (${partial.length} 字符)`);
+  console.log(`合成数据，紧凑 JSON 全量 vs 局部（${tokenizer ? 'token' : '字符'}）：${full} -> ${scoped} (${(full / scoped).toFixed(1)}x)，仅比较分析数据量，不是旧版实耗`);
 } finally {
   fs.rmSync(root, { recursive: true, force: true });
 }

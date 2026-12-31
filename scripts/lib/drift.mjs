@@ -2,8 +2,7 @@
  * Drift 检测核心库：规范化 + 哈希 + 六态分类 + diff 报告。
  *
  * 设计约定（定稿，勿改动语义）：
- *   - 比较永远在「规范化形态」上做精确匹配，不做模糊容忍；
- *     往返测试证明不稳定的字段进剥离清单（= 显式声明的盲区），绝不放宽比较。
+ *   - 比较永远在「规范化形态」上做精确匹配，不做模糊容忍。
  *   - 快照基线是「同步成功后的云端导出」，绝不是 spec/openapi.json
  *     （Apifox import 会改写契约形态，拿 spec 当基线会系统性误报）。
  *
@@ -22,6 +21,15 @@ import crypto from 'node:crypto';
 
 const STRIP_KEY_RE = /^x-/i;
 const CONSTRAINT_KEYS = ['$ref', 'pattern', 'minLength', 'maxLength', 'minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'minItems', 'maxItems', 'uniqueItems', 'multipleOf', 'default', 'minProperties', 'maxProperties', 'discriminator', 'readOnly', 'writeOnly', 'deprecated'];
+export const DRIFT_FIELDS = {
+  operation: ['summary', 'description', 'deprecated', 'operationId', 'tags', 'parameters', 'requestBody', 'responses', 'security'],
+  parameter: ['name', 'in', 'required', 'description', 'example', 'schema', 'deprecated'],
+  requestBody: ['required', 'description', '$ref', 'content'],
+  response: ['description', '$ref', 'headers', 'content'],
+  media: ['schema', 'description', 'example', 'examples'],
+  schema: ['type', 'format', 'nullable', 'description', 'enum', 'required', 'properties', 'items', 'oneOf', 'allOf', 'anyOf', 'not', 'additionalProperties', 'example', ...CONSTRAINT_KEYS],
+  normalize: ['x-*', 'tags.order', 'parameters.order', 'nullable.noType', 'description.empty', 'response.headers.empty', 'parameter.example.empty', 'parameter.example.string'],
+};
 
 /** 递归排序 key 的稳定序列化（与 key 顺序无关） */
 export function stableStringify(v) {
@@ -133,16 +141,32 @@ export function canonicalOperation(op) {
 
 const HTTP_METHODS = ['get', 'post', 'put', 'delete', 'patch', 'head', 'options'];
 
-/** OpenAPI spec → Map<'METHOD /path', canonicalOperation> */
-export function operationsOf(spec) {
+export function normalizeOperationKey(raw) {
+  const match = /^([A-Za-z]+)[ \t]+(\/\S*)$/.exec(raw.trim());
+  if (!match || !HTTP_METHODS.includes(match[1].toLowerCase())) {
+    throw new Error(`无效 operationKey：${raw}，示例 "POST /orders"`);
+  }
+  return `${match[1].toUpperCase()} ${match[2]}`;
+}
+
+export function listOperations(spec) {
   const out = new Map();
   for (const [p, item] of Object.entries((spec && spec.paths) || {})) {
     if (!item || typeof item !== 'object') continue;
     for (const m of HTTP_METHODS) {
-      if (item[m]) out.set(`${m.toUpperCase()} ${p}`, canonicalOperation(item[m]));
+      if (!item[m]) continue;
+      const key = normalizeOperationKey(`${m} ${p}`);
+      if (key !== `${m.toUpperCase()} ${p}` || out.has(key)) throw new Error(`路径不规范或重复：${p}`);
+      out.set(key, item[m]);
     }
   }
   return out;
+}
+
+export function operationsOf(spec) {
+  const ops = listOperations(spec);
+  for (const [key, operation] of ops) ops.set(key, canonicalOperation(operation));
+  return ops;
 }
 
 export function hashesOf(ops) {
@@ -174,6 +198,7 @@ export function classifyDelta({ deltaKeys, cloudHashes, snapHashes, expectedHash
     else if (hc === hs && !pending.has(key)) state = 'clean';
     else state = 'drift';
     const entry = { key, state };
+    if (state === 'already-written' && hc === hs) entry.diagnostic = 'no-op-suspected';
     if (forced.has(key) && FORCE_TYPE[state]) {
       entry.forced = true;
       entry.forceType = FORCE_TYPE[state];
@@ -191,7 +216,7 @@ export function abortReasons({ classification, deltaKeys, snapHashes, cloudHashe
     reasons.push(`drift 数量异常（${driftCount}/${deltaKeys.length}）：疑似写错目标，请核对 --project 与 --branch`);
   }
   const cleanCount = items.filter((c) => c.state === 'clean').length;
-  const writtenCount = items.filter((c) => c.state === 'already-written').length;
+  const writtenCount = items.filter((c) => c.state === 'already-written' && !c.diagnostic).length;
   if (cleanCount > 0 && writtenCount > 0) {
     reasons.push(`检测到上次导入可能部分生效（==快照 ${cleanCount} 个、==期望 ${writtenCount} 个、其余 ${items.length - cleanCount - writtenCount} 个）——单次 import 应全有或全无，请核对云端状态`);
   }

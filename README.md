@@ -16,7 +16,7 @@
 - **字段级接口文档**：按 operation 分析 Controller → Service → Mapper/XML/SQL → Entity；复杂嵌套对象/数组对象递归裁剪；每个结论有 `file:line` 证据
 - **token 友好的差分机制**：同构模块先深读一个代表再差分阅读（相似性闸门保正确性）；分析产物支持差分表示（操作字段继承模型定义、样板排除 `exclusionDefaults` 声明一次），校验器按解析视图检查、编译产物与绝对式逐字节等价
 - **描述分层**：证据留工作区、项目级约定写一次、接口和字段只写特有行为，见 `SKILL.md` Phase 2。
-- **源码增量复核**：`source-impact.mjs` 比较 Git 工作树与上次复核的内容指纹。按相对路径记录证据，公共业务依赖补入接口的 `dependencies`。先检查变化文件中新增路由，证据不明时全量复核；完成复核和校验后才加 `--record`。
+- **源码增量复核**：`source-impact.mjs` 比较 Git 工作树与上次复核的内容指纹。`partial` 时优先读 `tmp/source-focus.json` 的局部分析和变化文件。按相对路径记录证据，公共业务依赖补入接口的 `dependencies`。检查新增路由，证据不明时全量复核；完成复核和校验后才加 `--record`。
 - **幂等写入**：`apply-payloads.mjs` 是用例与场景唯一写入口。按设计 ID 维护 `applied.json`，无 `--yes` 只预检，确认后才执行；中断收养见 `references/apifox-cli.md`。
 - **契约正确的 OpenAPI**：内联请求体 schema、`required`、`nullable`、`description`、`constraints`、`example`、响应包装、鉴权 scheme；MyBatis/生成式代码先扫 DDL（NOT NULL 无默认列 = 硬必填）
 - **鉴权机制发现**：不预设 token 在哪——读签发代码与拦截器/Filter/Guard/中间件，确定凭证在响应体 / `Set-Cookie` / 响应头，以及业务接口在 Header / Cookie / Query 怎么带（名称、前缀），支持一次受控的正向探测验证
@@ -106,7 +106,7 @@ node scripts/gen-case-payloads.mjs .apifox-agent                     # tests/des
 node scripts/gen-scenario-payloads.mjs .apifox-agent [design 文件…]   # 场景 design -> test-scenario-update payload
 node scripts/apply-payloads.mjs .apifox-agent --cases --scenarios     # 只选需要的类型，确认后加 --yes
 node scripts/source-impact.mjs .apifox-agent                        # 已复核后加 --record
-node tests/benchmark.mjs                                           # 离线对比指令字符和合成复核范围
+node tests/benchmark.mjs                                           # 追加本地 js-tiktoken 包目录可按 o200k_base 分词
 node tests/cli-schema.mjs                                          # 本机 CLI 校验六类写入格式，所有远端操作使用模拟
 node tests/selftest.mjs                                              # 离线自测（不访问网络/云端）
 ```

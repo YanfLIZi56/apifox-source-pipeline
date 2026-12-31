@@ -27,42 +27,56 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import readline from 'node:readline/promises';
 import { parseArgs, readJson, writeJson, writeText, parseLooseJson, scenarioFiles } from './lib/common.mjs';
 import { diffOpenApi } from './openapi-diff.mjs';
 import { makeSpawnCli } from './lib/cli.mjs';
-import { operationsOf, hashesOf, hashStable, classifyDelta, abortReasons, diffText } from './lib/drift.mjs';
+import { operationsOf, hashesOf, hashStable, classifyDelta, abortReasons, diffText, normalizeOperationKey } from './lib/drift.mjs';
 
-const { workspace: WS, flags, opts } = parseArgs(process.argv.slice(2));
-const confirmedDeletes = new Set(process.argv.filter(arg => arg.startsWith('--confirm-delete=')).map(arg => arg.slice('--confirm-delete='.length)));
+const FORCE_KEYS = new Set();
+const confirmedDeletes = new Set();
+let FORCE_ALL = false;
+function syncArgs(args) {
+  const remaining = [];
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    const option = /^(--force-drift|--confirm-delete)(?:=(.*))?$/.exec(arg);
+    if (!option) {
+      if (arg === '--all') die('--all 仅可紧跟 --force-drift');
+      remaining.push(arg);
+      continue;
+    }
+    const force = option[1] === '--force-drift';
+    if (force && option[2] === undefined && args[index + 1] === '--all') {
+      FORCE_ALL = true;
+      index++;
+      continue;
+    }
+    let raw = option[2];
+    do {
+      if (raw === undefined) raw = args[++index];
+      if (!raw || raw.startsWith('--')) die(`${option[1]} 需要 operationKey，如 "POST /orders"`);
+      if (/^[a-z]+$/i.test(raw) && args[index + 1]?.startsWith('/')) raw += ` ${args[++index]}`;
+      try { (force ? FORCE_KEYS : confirmedDeletes).add(normalizeOperationKey(raw)); }
+      catch (error) { die(error.message); }
+      raw = undefined;
+    } while (force && option[2] === undefined && args[index + 1] && !args[index + 1].startsWith('--'));
+  }
+  if (FORCE_ALL && FORCE_KEYS.size) die('不能同时放行全部和指定接口');
+  if (remaining.filter(arg => arg.startsWith('--confirm-risk=')).length > 1) die('只能指定一个风险确认值');
+  return parseArgs(remaining);
+}
+const { workspace: WS, flags, opts } = syncArgs(process.argv.slice(2));
 const PLAN_ONLY = flags.has('plan-only') || flags.has('plan');
 const YES = flags.has('yes') || flags.has('confirm') || flags.has('-y');
 const ASSUME_CHANGED = flags.has('assume-changed');
 const DRIFT_CHECK = flags.has('drift-check');
 const CLI = process.env.APIFOX_CLI || 'apifox';
 
-/* --force-drift <key...|all>：手动解析（可多值；支持 "POST /orders" 加引号或拆开传；无值 + 无 --all = 参数错误） */
-const FORCE_KEYS = new Set();
-let FORCE_ALL = false;
-{
-  const idx = process.argv.indexOf('--force-drift');
-  if (idx >= 0) {
-    const rest = process.argv.slice(idx + 1);
-    const raw = [];
-    for (const a of rest) {
-      if (a === '--all') { FORCE_ALL = true; continue; }
-      if (a.startsWith('--')) break;
-      raw.push(a);
-    }
-    // 合并被 shell 拆开的 "METHOD path" 形式
-    for (let i = 0; i < raw.length; i++) {
-      if (/^(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)$/i.test(raw[i]) && raw[i + 1] && raw[i + 1].startsWith('/')) {
-        FORCE_KEYS.add(`${raw[i].toUpperCase()} ${raw[i + 1]}`);
-        i++;
-      } else if (raw[i]) FORCE_KEYS.add(raw[i]);
-    }
-    if (!FORCE_KEYS.size && !FORCE_ALL) die('--force-drift 需要至少一个 operationKey（如 "POST /orders"，建议加引号），或 --all 显式全量强制');
-  }
+const riskArg = opts['confirm-risk'];
+if (flags.has('confirm-risk') || (riskArg !== undefined && (!/^[0-9a-f]{8}$/.test(riskArg) || PLAN_ONLY || DRIFT_CHECK))) {
+  die('风险确认只能在执行时使用上次计划末行的 --confirm-risk 参数');
 }
 
 const PROJECT_ROOT = path.dirname(WS);
@@ -160,7 +174,8 @@ function endpointMap() {
     if (!ep?.id || typeof ep.method !== 'string' || !ep.method.trim() || typeof ep.path !== 'string' || !ep.path) {
       throw new Error('接口列表缺少 ID、方法或路径');
     }
-    const key = `${ep.method.toUpperCase()} ${ep.path}`;
+    const key = normalizeOperationKey(`${ep.method.trim()} ${ep.path}`);
+    if (key !== `${ep.method.trim().toUpperCase()} ${ep.path}`) throw new Error('接口路径含多余空白');
     if (map[key] || ids.has(String(ep.id))) throw new Error(`接口映射不唯一：${key}，请核对模块和分支`);
     map[key] = ep.id;
     ids.add(String(ep.id));
@@ -226,7 +241,7 @@ function exportCloudSpec() {
     if (result.status !== 0 || !fs.existsSync(file) || parseLooseJson(result.stdout)?.success === false) throw new Error('apifox export 失败，请核对权限和模块');
     const doc = readJson(file);
     if (!doc?.openapi || !doc.paths || typeof doc.paths !== 'object' || Array.isArray(doc.paths)) throw new Error('无效的 OpenAPI 导出');
-    return doc;
+    return { spec: doc, source: { exportedAt: nowIso(), moduleId: moduleId || null } };
   } finally {
     fs.rmSync(file, { force: true });
   }
@@ -234,7 +249,7 @@ function exportCloudSpec() {
 
 /** 同步成功后立即记录云端快照（基线 = 云端导出，绝不是 spec） */
 function recordCloudSnapshot(map, written, removed = []) {
-  const spec = exportCloudSpec();
+  const { spec, source } = exportCloudSpec();
   const hashes = hashesOf(operationsOf(spec));
   for (const key of written) {
     if (!map[key] || !hashes[key]) throw new Error(`导入回读缺少 ${key}，未推进基线`);
@@ -245,7 +260,12 @@ function recordCloudSnapshot(map, written, removed = []) {
   writeJson(SPEC_MAP, map);
   writeJson(CLOUD_SNAPSHOT_FILE, spec);
   writeJson(CLOUD_HASH_FILE, hashes);
-  return { spec, hashes };
+  return { source, hashes };
+}
+
+function auditSource(source, snapshot) {
+  const describe = info => `${info?.exportedAt || '时间未知'}（模块 ${info ? info.moduleId || '默认' : '未知'}）`;
+  return `云端导出 ${describe(source)} | 基线 sync/cloud-snapshot.openapi.json ${describe(snapshot)}`;
 }
 
 function loadCloudSnapshotSpec() {
@@ -255,21 +275,18 @@ function loadCloudSnapshotSpec() {
 
 /**
  * drift 审计：导出云端全量，与快照/规范化期望三方比对。
- * 返回 { cloudSpec, cloudOps, cloudHashes, snapHashes, classification, aborts, cloudOnly, specKeys, missingCount }。
- * 无快照（首次）时 classification = null（只记录不检测）。
  */
 function driftAudit(deltaKeys, candidateSpec, baseline, state) {
   const snapshot = loadCloudSnapshotSpec();
   const snapHashes = snapshot && hashesOf(operationsOf(snapshot));
   const managed = operationsOf(baseline);
   if (snapHashes) for (const key of Object.keys(snapHashes)) if (!managed.has(key)) delete snapHashes[key];
-  const cloudSpec = exportCloudSpec();
+  const { spec: cloudSpec, source } = exportCloudSpec();
   const cloudOps = operationsOf(cloudSpec);
   const cloudHashes = hashesOf(cloudOps);
-  const specKeys = [...operationsOf(candidateSpec).keys()];
-  const audit = { cloudHashes, snapHashes, specKeys, details: [] };
   const expectedHashes = hashesOf(operationsOf(candidateSpec));
-  audit.cloudOnly = Object.keys(cloudHashes).filter(key => !managed.has(key) && !(key in expectedHashes));
+  const audit = { source, snapshot: state.cloudSnapshot || null, cloudHashes, snapHashes, details: [] };
+  audit.cloudOnly = Object.keys(cloudHashes).filter(key => !managed.has(key) && !(key in expectedHashes)).sort();
   if (!snapHashes) {
     audit.classification = null;
     audit.aborts = [];
@@ -286,7 +303,7 @@ function driftAudit(deltaKeys, candidateSpec, baseline, state) {
   }
   audit.classification = classifyDelta({ deltaKeys, cloudHashes, snapHashes, expectedHashes, forceKeys: forceSet, pending });
   audit.aborts = abortReasons({ classification: audit.classification, deltaKeys, snapHashes, cloudHashes });
-  audit.confirmation = hashStable([PROJECT, BRANCH, expectedHashes, cloudHashes, audit.aborts]);
+  if (audit.aborts.length) audit.cloudDigest = hashStable(cloudSpec.paths);
   return audit;
 }
 
@@ -294,6 +311,7 @@ function driftAudit(deltaKeys, candidateSpec, baseline, state) {
 const STATE_LABEL = {
   clean: '未被改动，正常写入',
   'already-written': '上次导入已生效（中断重跑），跳过重复写入',
+  'no-op-suspected': 'no-op-suspected：三方规范化相同，跳过；检查重排、剥离字段或 spec 非确定性示例/时间戳/随机 ID',
   drift: '人工修改过 → 跳过',
   'conflict-create': '与人工创建的同路径接口冲突 → 跳过',
   'conflict-resurrect': '已被人工删除，导入会复活它 → 跳过',
@@ -304,26 +322,25 @@ function classificationReport(classification) {
   const lines = [];
   for (const c of classification) {
     if (c.state === 'clean' || c.state === 'new') continue;
-    const forcedNote = c.forced ? `（--force-drift 放行：${c.forceType}）` : '';
-    lines.push(`- ${c.key}  ${STATE_LABEL[c.state]}${forcedNote}`);
+    lines.push(`- ${c.key}  ${c.forced ? `--force-drift 放行：${c.forceType}` : STATE_LABEL[c.diagnostic || c.state]}`);
   }
   return lines;
 }
 
 /** drift 报告落盘（change-plan 之外独立一份，便于 --drift-check 与确认前审阅） */
-function writeDriftReport(audit, deltaKeys) {
-  const L = ['# Drift 审计报告', '', `- 生成时间：${nowIso()}`, `- 目标：${projectName()}（分支：${BRANCH || 'main'}）`];
+function writeDriftReport(audit) {
+  const L = ['# Drift 审计报告', '', `- ${auditSource(audit.source, audit.snapshot)}`, `- 目标：${projectName()} #${PROJECT}（分支：${BRANCH || 'main'}）`];
   L.push(`- 云端接口数：${Object.keys(audit.cloudHashes).length} | 快照接口数：${audit.snapHashes ? Object.keys(audit.snapHashes).length : '无快照（首次）'}`);
   L.push('');
   if (!audit.classification) {
-    L.push('无快照基线，本次只记录快照、不做 drift 检测（功能上线前的手工修改不可追溯，见 incremental-sync.md 已知局限）。');
+    L.push('无快照基线，拒绝增量写入。');
   } else {
     const skipped = classificationReport(audit.classification);
-    L.push(`## delta 内分类（${deltaKeys.length} 个）`, '');
+    L.push(`## delta 内分类（${audit.classification.length} 个）`, '');
     L.push(skipped.length ? skipped.join('\n') : '- 全部 clean/new，无 drift。');
     L.push('');
     if (audit.details.length) L.push('## 云端变化（含 delta 外）', ...audit.details, '');
-    if (audit.aborts.length) { L.push('## 中止条件触发', ''); audit.aborts.forEach((a) => L.push(`- ⚠ ${a}`)); L.push(`核对后 --confirm-risk=${audit.confirmation}`, ''); }
+    if (audit.aborts.length) { L.push('## 中止条件触发', ''); audit.aborts.forEach((a) => L.push(`- ⚠ ${a}`)); L.push('核对本轮 sync/change-plan.md 后再执行。', ''); }
     if (audit.cloudOnly.length) { L.push(`## 仅云端存在（${audit.cloudOnly.length} 个，只报告不处理）`, '', audit.cloudOnly.map((k) => `- ${k}`).join('\n'), ''); }
     const missing = Object.keys(audit.snapHashes).filter((k) => !(k in audit.cloudHashes));
     if (missing.length) { L.push(`## 快照有而云端无（${missing.length} 个，疑似人工删除或写错目标）`, '', missing.map((k) => `- ${k}`).join('\n'), ''); }
@@ -386,11 +403,9 @@ function saveBaselineAndState({ state, spec, gitInfo, mode, counts, at }) {
 }
 
 /* ================= 分析计划 ================= */
-function buildPlan(state) {
+function buildPlan(state, candidate) {
   if (!fs.existsSync(BASELINE_FILE)) die('已有同步状态但缺少基线 sync/baseline.openapi.json；请检查 sync 目录是否完整');
-  if (!fs.existsSync(SPEC_FILE)) die('缺少最新 spec/openapi.json，请先运行 build-openapi 生成文档');
   const baseline = readJson(BASELINE_FILE);
-  const candidate = readJson(SPEC_FILE);
   const gitInfo = getGitInfo(state.lastSyncCommit || null);
   const diff = diffOpenApi(baseline, candidate);
 
@@ -400,7 +415,14 @@ function buildPlan(state) {
     const deltaKeys = [...diff.added, ...diff.modified].map((c) => c.key);
     try {
       drift = driftAudit(deltaKeys, candidate, baseline, state);
-      writeDriftReport(drift, deltaKeys);
+      if (drift.aborts.length) {
+        const removed = diff.removed.filter(item => item.key in drift.cloudHashes);
+        const ids = removed.length ? endpointMap() : {};
+        drift.deletions = removed.map(({ key }) => {
+          if (!ids[key]) throw new Error(`无法定位待删除接口 ${key}`);
+          return { key, id: ids[key] };
+        });
+      }
     } catch (e) {
       drift = { error: String(e.message || e) };
     }
@@ -427,9 +449,45 @@ function buildPlan(state) {
     git: gitInfo, diff, drift, impactedTests, impactedScenarios,
     impactedScenario: impactedScenarios.find(item => item.file === 'scenarios/design.json') ?? null,
   };
+  if (drift?.aborts?.length) {
+    plan.inputs = {
+      config: hashStable(config), spec: hashStable(candidate), baseline: hashStable(baseline),
+      pending: state.pendingDrift || [], force: FORCE_ALL ? 'all' : [...FORCE_KEYS].sort(),
+    };
+  }
+  return plan;
+}
+
+function planDigest(plan) {
+  const copy = JSON.parse(JSON.stringify(plan));
+  delete copy.drift.confirmation;
+  return hashStable(copy);
+}
+
+function savePlan(plan) {
   writeJson(PLAN_JSON, plan);
   writeText(PLAN_MD, planToMarkdown(plan));
-  return plan;
+  if (plan.drift && !plan.drift.error) writeDriftReport(plan.drift);
+}
+
+function prepareRisk(plan) {
+  if (riskArg === undefined) {
+    if (plan.drift?.aborts?.length) {
+      plan.roundId = randomUUID();
+      plan.drift.confirmation = planDigest(plan).slice(0, 8);
+    }
+    savePlan(plan);
+    return;
+  }
+  const saved = readJson(PLAN_JSON, null);
+  if (!plan.drift?.aborts?.length || !saved?.roundId || saved.drift?.confirmation !== riskArg || planDigest(saved).slice(0, 8) !== riskArg) {
+    die('风险确认值无效或计划已失效，请重新 --plan-only');
+  }
+  const current = { ...plan, roundId: saved.roundId, generatedAt: saved.generatedAt,
+    drift: { ...plan.drift, source: { ...plan.drift.source, exportedAt: saved.drift.source.exportedAt } } };
+  if (planDigest(current) !== planDigest(saved)) {
+    die('本轮计划或云端内容已变化，拒绝写入，请重新 --plan-only');
+  }
 }
 
 function planToMarkdown(plan) {
@@ -473,13 +531,14 @@ function planToMarkdown(plan) {
   }
   L.push(''); L.push('## 三、Drift 审计（云端现状 vs 快照 vs 本次期望）'); L.push('');
   const drift = plan.drift;
-  if (!drift) L.push('- 本次没有接口变化，未做 drift 审计（写入前会在 applyDelta 重新审计）。');
+  if (!drift) L.push('- 本次没有接口变化，未做 drift 审计。');
   else if (drift.error) L.push(`- ⚠ drift 审计失败：${drift.error}（继续写入前请人工核对云端状态）`);
   else {
-    if (!drift.classification) L.push('- 无快照基线：本次只记录快照、不做 drift 检测（功能上线前的手工修改不可追溯）。');
+    L.push(`- ${auditSource(drift.source, drift.snapshot)}`);
+    if (!drift.classification) L.push('- 无快照基线：拒绝增量写入。');
     else {
       const skipped = classificationReport(drift.classification);
-      L.push(skipped.length ? `以下 delta 接口**不会写入**（人工修改/冲突，除非 --force-drift 放行）：\n${skipped.join('\n')}` : '- delta 内全部 clean/new，无 drift。');
+      L.push(skipped.length ? `跳过与显式放行：\n${skipped.join('\n')}` : '- delta 内全部 clean/new，无 drift。');
       L.push('');
       if (drift.aborts.length) { L.push(`**⚠ 中止条件触发**：\n${drift.aborts.map((a) => '- ' + a).join('\n')}`); }
       if (drift.cloudOnly.length) L.push(`- 仅云端存在 ${drift.cloudOnly.length} 个（只报告，不处理）：${drift.cloudOnly.slice(0, 8).map((k) => '`' + k + '`').join('、')}${drift.cloudOnly.length > 8 ? ' …' : ''}`);
@@ -503,44 +562,41 @@ function planToMarkdown(plan) {
   L.push('- 无新提交/无 Git 但确认改过接口：加 `--assume-changed --yes`（只看分析用 `--assume-changed --plan-only`）；');
   L.push('- 只分析不写入：`--plan-only`。');
   L.push('');
+  if (drift?.confirmation) L.push(`--confirm-risk=${drift.confirmation}`);
   return L.join('\n');
 }
 
 function printPlanSummary(plan) {
   const { git, diff } = plan;
-  console.log('\n================ 接口变更分析 ================');
-  if (plan.target) console.log(`目标核对：项目「${plan.target.projectName}」分支 ${plan.branch || 'main'} | 云端接口数 ${plan.target.cloudCount ?? '—'} | 快照接口数 ${plan.target.snapCount ?? '—'}（云端数倍于快照 = 目标可能不对）`);
-  if (git.isRepo) {
-    console.log(`源码仓库 HEAD: ${git.short} ${git.headSubject} (${git.headDate})`);
-    if (git.commits.length) console.log(`  新提交 ${git.commits.length} 个，详见 change-plan.md`);
-    else console.log('  自上次同步以来没有新的 Git 提交');
-    if (git.dirtyFiles.length) console.log(`  ⚠ 工作区未提交改动 ${git.dirtyFiles.length} 个`);
-  } else console.log('源码目录不是 Git 仓库，无法自动检测提交');
+  console.log(`目标核对：${plan.target.projectName} #${PROJECT} 分支 ${plan.branch || 'main'} | 云端接口数 ${plan.target.cloudCount ?? '未查'} | 快照接口数 ${plan.target.snapCount}`);
+  console.log(git.isRepo ? `HEAD ${git.short} 新提交 ${git.commits.length} 未提交 ${git.dirtyFiles.length}` : '非 Git 工作树');
   console.log(`接口变化：新增 ${diff.counts.added} / 修改 ${diff.counts.modified} / 删除 ${diff.counts.removed}（破坏性 ${diff.counts.breaking}，兼容 ${diff.counts.compatible}）`);
-  for (const a of diff.added.slice(0, 4)) console.log(`  + ${a.key}  ${a.summary}  [兼容]`);
-  for (const r of diff.removed.slice(0, 4)) console.log(`  - ${r.key}  ${r.summary}  [破坏性]`);
-  for (const m of diff.modified.slice(0, 4)) {
-    console.log(`  ~ ${m.key}  ${m.summary}  [${m.breaking ? '含破坏性变更' : '兼容'}]`);
-    for (const c of m.changes.slice(0, 4)) console.log(`      - [${c.severity}] ${c.text}`);
-    if (m.changes.length > 4) console.log(`      … 还有 ${m.changes.length - 4} 条，见 sync/change-plan.md`);
+  for (const added of diff.added.slice(0, 4)) console.log(`  + ${added.key}  [兼容]`);
+  for (const removed of diff.removed.slice(0, 4)) console.log(`  - ${removed.key}  [破坏性]`);
+  for (const modified of diff.modified.slice(0, 4)) {
+    const areas = [...new Set(modified.changes.map(change => change.area))].join('、');
+    console.log(`  ~ ${modified.key}  [${modified.breaking ? '含破坏性变更' : '兼容'}] ${areas}`);
   }
   const drift = plan.drift;
   if (drift) {
     if (drift.error) console.log(`  ⚠ drift 审计失败：${drift.error}`);
-    else if (!drift.classification) console.log('  drift：无快照基线，本次只记录快照不检测');
+    else if (!drift.classification) console.log('  drift：无快照基线，拒绝增量写入');
     else {
       const skipped = classificationReport(drift.classification);
-      if (skipped.length) { console.log(`  drift 跳过 ${skipped.length} 个接口（人工修改/冲突，明细 sync/drift-report.md）：`); skipped.slice(0, 6).forEach((s) => console.log('    ' + s)); if (skipped.length > 6) console.log(`    … 其余见 drift-report.md`); }
+      if (skipped.length) {
+        const diagnostics = drift.classification.filter(item => item.diagnostic === 'no-op-suspected').length;
+        console.log(`  跳过与放行 ${skipped.length}${diagnostics ? `，no-op-suspected ${diagnostics}` : ''}（sync/drift-report.md）：`);
+        skipped.slice(0, 6).forEach(line => console.log('    ' + line));
+      }
       else console.log('  drift：delta 内全部 clean/new');
       drift.aborts.forEach((a) => console.log(`  ⚠ ${a}`));
-      if (drift.aborts.length) console.log(`  核对后单独确认 --confirm-risk=${drift.confirmation}`);
       if (drift.cloudOnly.length) console.log(`  仅云端存在 ${drift.cloudOnly.length} 个（只报告不处理）`);
     }
   }
   if (plan.impactedTests.length) console.log(`受影响单接口用例：${plan.impactedTests.length} 条（${plan.impactedTests.slice(0, 6).map((t) => t.id).join('、')}${plan.impactedTests.length > 6 ? ' …' : ''}）`);
   if (plan.impactedScenarios.length) console.log(`多步场景：${plan.impactedScenarios.filter(item => item.touched).length}/${plan.impactedScenarios.length} 个涉及变更接口`);
-  console.log('详细报告：sync/change-plan.md');
-  console.log('=============================================\n');
+  console.log(`${PLAN_ONLY ? '--plan-only 未写入 | ' : ''}sync/change-plan.md`);
+  if (drift?.confirmation) console.log(`--confirm-risk=${drift.confirmation}`);
 }
 
 /* ================= 首次全量导入 ================= */
@@ -571,15 +627,16 @@ async function firstRun() {
   const written = [...operationsOf(spec).keys()];
   bindEndpointServers(map, written);
   /* 首次成功后立刻记录云端快照（此后 drift 检测才有基线） */
+  let snapshot;
   try {
-    recordCloudSnapshot(map, written);
-    console.log(`云端快照已记录（${Object.keys(readJson(CLOUD_HASH_FILE)).length} 个接口 hash）`);
+    snapshot = recordCloudSnapshot(map, written);
+    console.log(`云端快照已记录（${Object.keys(snapshot.hashes).length} 个接口 hash）`);
   } catch (e) {
     die(`导入已执行，云端快照记录失败：${e.message || e}；请人工核对后再同步`);
   }
   const gitInfo = getGitInfo(null);
   const at = nowIso();
-  const next = saveBaselineAndState({ state: { history: [] }, spec, gitInfo, mode: 'full', at, counts: { added: Object.keys(map).length, modified: 0, removed: 0, breaking: 0 } });
+  const next = saveBaselineAndState({ state: { history: [], cloudSnapshot: snapshot.source }, spec, gitInfo, mode: 'full', at, counts: { added: Object.keys(map).length, modified: 0, removed: 0, breaking: 0 } });
   console.log('\n首次同步完成（全量）：');
   console.log(`  firstSync.at     = ${next.firstSync.at}`);
   console.log(`  firstSync.commit = ${next.firstSync.commit || 'N/A（非 Git 仓库）'}${next.firstSync.commitShort ? ` (${next.firstSync.commitShort}) ${next.firstSync.subject}` : ''}`);
@@ -599,11 +656,6 @@ async function applyDelta({ state, plan, candidate }) {
   if (drift && drift.error) die('drift 审计失败，拒绝写入：' + drift.error + '（排查 export 权限/网络后重试；不相信盲写）');
   const classification = drift?.classification;
   if (!classification) die('缺少云端快照，拒绝盲写。请先恢复上次同步后的 cloud-snapshot.openapi.json');
-  if (drift.aborts.length && opts['confirm-risk'] !== drift.confirmation) {
-    const answer = await ask('中止条件触发，已核实目标和本次风险，确认继续吗？');
-    if (answer === null) needConfirmExit(`核对项目与分支后追加 --confirm-risk=${drift.confirmation}`);
-    if (!answer) return;
-  }
   const removals = [];
   for (const { key } of diff.removed) {
     if (!(key in drift.cloudHashes)) continue;
@@ -617,19 +669,14 @@ async function applyDelta({ state, plan, candidate }) {
   }
   const deletionMap = removals.length ? endpointMap() : {};
   for (const { key } of removals) if (!deletionMap[key]) die(`无法定位 ${key} 的当前 ID，未执行删除`);
+  if (drift.aborts.length) {
+    if (!riskArg || drift.deletions.some(item => item.id !== deletionMap[item.key])) die('风险未确认或待删除 ID 已变，请重新 --plan-only');
+    prepareRisk(plan);
+    savePlan(plan);
+  }
 
   /* ---- 选择式写入集：只导 clean / new / --force-drift 放行 ---- */
-  const includeKeys = [];
-  const skippedLines = [];
-  for (const item of classification) {
-    if (item.state === 'clean' || item.state === 'new') includeKeys.push(item.key);
-    else if (item.forced) { includeKeys.push(item.key); skippedLines.push(`  + ${item.key}  --force-drift 放行：${item.forceType}`); }
-    else skippedLines.push(`  - ${item.key}  ${STATE_LABEL[item.state]}`);
-  }
-  if (skippedLines.length) {
-    console.log(`\n[drift] ${skippedLines.length} 个特殊处理（明细 sync/drift-report.md）：`);
-    skippedLines.slice(0, 6).forEach((line) => console.log(line));
-  }
+  const includeKeys = classification.filter(item => item.state === 'clean' || item.state === 'new' || item.forced).map(item => item.key);
   if (FORCE_KEYS.size) {
     const deltaSet = new Set(changed.map(item => item.key));
     const unused = [...FORCE_KEYS].filter(key => !deltaSet.has(key));
@@ -671,14 +718,14 @@ async function applyDelta({ state, plan, candidate }) {
   if (includeKeys.length) syncEnvironment();
   const map = endpointMap();
   bindEndpointServers(map, includeKeys);
-  const { hashes } = recordCloudSnapshot(map, includeKeys, removals);
+  const { hashes, source } = recordCloudSnapshot(map, includeKeys, removals);
   console.log(`云端快照已刷新（${Object.keys(hashes).length} 个接口 hash）`);
   const expectedHashesNow = hashesOf(operationsOf(candidate));
   const skippedKeys = classification.filter((c) => ['drift', 'conflict-create', 'conflict-resurrect'].includes(c.state) && !c.forced).map((c) => c.key);
   const pendingDrift = Object.keys(expectedHashesNow).filter(key => hashes[key] !== expectedHashesNow[key]);
   const at = nowIso();
   const next = saveBaselineAndState({
-    state: { ...state, pendingDrift }, spec: candidate, gitInfo: git, mode: 'incremental', at,
+    state: { ...state, pendingDrift, cloudSnapshot: source }, spec: candidate, gitInfo: git, mode: 'incremental', at,
     counts: { added: diff.counts.added, modified: diff.counts.modified, removed: diff.counts.removed, breaking: diff.counts.breaking },
   });
   console.log(`\n✅ 增量同步完成：新增 ${diff.counts.added} / 修改 ${diff.counts.modified} / 删除 ${diff.counts.removed}（实际写入 ${includeKeys.length} 个）`);
@@ -710,6 +757,7 @@ function loadSyncState() {
 async function main() {
   if (!fs.existsSync(WS)) die(`工作区不存在：${WS}`);
   const state = loadSyncState();
+  if (!state && riskArg) die('首次同步不能使用旧风险确认值');
   if (!state && DRIFT_CHECK) die('没有同步状态，无法审计；未写入');
   if (!state) { await firstRun(); return; }
   if (String(state.projectId) !== String(PROJECT) || (state.branch || null) !== (BRANCH || null)) {
@@ -722,9 +770,11 @@ async function main() {
     if (!fs.existsSync(CLOUD_HASH_FILE)) die('没有云端快照 sync/cloud-hash.json——先完成一次同步让快照落地（首跑前的人工修改不可追溯）');
     const snapSpec = loadCloudSnapshotSpec();
     if (!snapSpec) die('快照缺失，无法审计');
-    const snapHashes = hashesOf(operationsOf(snapSpec));
-    const cloudSpec = exportCloudSpec();
-    const cloudHashes = hashesOf(operationsOf(cloudSpec));
+    const snapOps = operationsOf(snapSpec);
+    const snapHashes = hashesOf(snapOps);
+    const { spec: cloudSpec, source } = exportCloudSpec();
+    const cloudOps = operationsOf(cloudSpec);
+    const cloudHashes = hashesOf(cloudOps);
     const specHashes = hashesOf(operationsOf(readJson(SPEC_FILE)));
     const snapKeys = Object.keys(snapHashes);
     const drifted = snapKeys.filter((k) => cloudHashes[k] !== undefined && cloudHashes[k] !== snapHashes[k]);
@@ -732,15 +782,13 @@ async function main() {
     const cloudOnly = Object.keys(cloudHashes).filter((k) => !(k in specHashes));
     const specOnly = Object.keys(specHashes).filter((k) => !(k in cloudHashes) && !(k in snapHashes));
     const L = ['# Drift 全量审计（--drift-check，只报告不写入）', '',
-      `- 目标核对：项目「${projectName()}」 分支 ${BRANCH || 'main'} | 云端接口数 ${Object.keys(cloudHashes).length} | 快照接口数 ${snapKeys.length}`];
+      `- 目标核对：项目「${projectName()}」 #${PROJECT} 分支 ${BRANCH || 'main'} | 云端接口数 ${Object.keys(cloudHashes).length} | 快照接口数 ${snapKeys.length}`,
+      `- ${auditSource(source, state.cloudSnapshot)}`];
     L.push('', `## 已漂移（人工修改，${drifted.length} 个）`, drifted.length ? drifted.map((k) => `- ${k}`).join('\n') : '- 无', '');
     if (drifted.length && snapSpec) {
       L.push('### 字段级差异（规范形态）', '');
       for (const k of drifted) {
-        const [m, ...rest] = k.split(' ');
-        const snapOp = operationsOf({ paths: { [rest.join(' ')]: { [m.toLowerCase()]: snapSpec.paths?.[rest.join(' ')]?.[m.toLowerCase()] } } }).get(k);
-        const cloudOp = operationsOf({ paths: { [rest.join(' ')]: { [m.toLowerCase()]: cloudSpec.paths?.[rest.join(' ')]?.[m.toLowerCase()] } } }).get(k);
-        const d = diffText(snapOp, cloudOp);
+        const d = diffText(snapOps.get(k), cloudOps.get(k));
         L.push(`- ${k}`, ...d.slice(0, 5).map((x) => `    ${x}`), d.length > 5 ? `    … 共 ${d.length} 处` : '');
       }
       L.push('');
@@ -752,19 +800,31 @@ async function main() {
     if (pending.length) L.push(`## 历史待处理 drift（${pending.length} 个，上次同步跳过且尚未收敛）`, pending.map((k) => `- ${k}`).join('\n'), '', '收敛方式：认可人工版 → 把源码改成一致（下次自动收敛）；要恢复我方版本 → 让该接口重新进入 delta 后 --force-drift 放行。', '');
     L.push('', '剥离清单内的修改不可检出（见 references/incremental-sync.md 盲区说明）。');
     writeText(DRIFT_REPORT_FILE, L.join('\n') + '\n');
-    for (const line of L.slice(0, 20)) console.log(line.slice(0, 350));
-    console.log('\n（--drift-check：只审计不写入，sync 状态与快照均未改动；报告在 sync/drift-report.md）');
+    console.log(L[2], '\n' + L[3]);
+    console.log(`已漂移 ${drifted.length} | 快照有而云端无 ${missing.length} | 仅云端存在 ${cloudOnly.length} | 仅 spec ${specOnly.length} | 待处理 ${pending.length}`);
+    for (const key of drifted.slice(0, 3)) {
+      const first = diffText(snapOps.get(key), cloudOps.get(key))[0] || '';
+      console.log(`${key}: ${first.slice(0, 160)}`);
+    }
+    console.log('--drift-check 只审计不写入 | sync/drift-report.md');
     return;
   }
 
-  const plan = buildPlan(state);
+  if (!fs.existsSync(SPEC_FILE)) die('缺少最新 spec/openapi.json，请先运行 build-openapi 生成文档');
+  const candidate = readJson(SPEC_FILE);
+  const plan = buildPlan(state, candidate);
+  prepareRisk(plan);
+  if (PLAN_ONLY || plan.drift?.confirmation) {
+    printPlanSummary(plan);
+    if (!PLAN_ONLY) process.exitCode = 2;
+    return;
+  }
   const gitInfo = plan.git;
   let userSaidChanged = null;
 
   if (!gitInfo.isRepo) {
     console.log('源码目录不是 Git 仓库，无法自动识别提交变化。');
     if (ASSUME_CHANGED) userSaidChanged = true;
-    else if (PLAN_ONLY) { printPlanSummary(plan); console.log('（--plan-only：仅分析，不写入）'); return; }
     else {
       const ans = await ask('最近是否改动过接口（需要同步到 Apifox）？');
       if (ans === null) needConfirmExit(`node <skill>/scripts/sync-apifox.mjs ${path.basename(WS)} --assume-changed --plan-only   # 只看差异；确认应用：加 --yes`);
@@ -773,7 +833,6 @@ async function main() {
   } else if (gitInfo.commits.length === 0) {
     console.log(`自上次同步提交 ${String(state.lastSyncCommit || 'N/A').slice(0, 7)} 以来没有新的 Git 提交${gitInfo.dirtyFiles.length ? `；工作区有 ${gitInfo.dirtyFiles.length} 个未提交改动` : ''}。`);
     if (ASSUME_CHANGED) userSaidChanged = true;
-    else if (PLAN_ONLY) { printPlanSummary(plan); console.log('（--plan-only：仅分析，不写入）'); return; }
     else {
       const ans = await ask('无法自动判断接口是否变更：最近是否改过接口（需要同步）？');
       if (ans === null) needConfirmExit(`node <skill>/scripts/sync-apifox.mjs ${path.basename(WS)} --assume-changed --plan-only   # 只看差异；确认应用：加 --yes`);
@@ -790,7 +849,6 @@ async function main() {
     return;
   }
   printPlanSummary(plan);
-  if (PLAN_ONLY) { console.log('（--plan-only：仅分析，不写入 Apifox，不更新状态）'); return; }
 
   if (!plan.diff.hasChanges) {
     if (gitInfo.isRepo && gitInfo.commits.length > 0) {
@@ -803,7 +861,7 @@ async function main() {
       }
       if (advance) {
         const at = nowIso();
-        saveBaselineAndState({ state, spec: readJson(SPEC_FILE), gitInfo, mode: 'state-only', at, counts: { added: 0, modified: 0, removed: 0, breaking: 0 } });
+        saveBaselineAndState({ state, spec: candidate, gitInfo, mode: 'state-only', at, counts: { added: 0, modified: 0, removed: 0, breaking: 0 } });
         console.log(`已推进同步进度到 ${gitInfo.short}（${at}），接口文档未改动。`);
       } else console.log('已取消，未改状态。');
     } else console.log('未发现接口定义变化，无需同步。');
@@ -818,7 +876,7 @@ async function main() {
     confirmed = ans;
   }
   if (!confirmed) { console.log('已取消，未改 Apifox 与同步状态。'); return; }
-  try { await applyDelta({ state, plan, candidate: readJson(SPEC_FILE) }); }
+  try { await applyDelta({ state, plan, candidate }); }
   catch (e) {
     console.error('\n❌ 增量同步失败：' + (e.message || e));
     console.log('状态与基线未更新（仍保持上次同步点），可修复后重跑。');

@@ -65,7 +65,7 @@ node scripts/sync-apifox.mjs .apifox-agent --yes
 node scripts/gen-case-payloads.mjs .apifox-agent        # tests/design.json -> test-case-create payloads
 node scripts/gen-scenario-payloads.mjs .apifox-agent     # scenario designs -> test-scenario-update payloads
 node scripts/apply-payloads.mjs .apifox-agent --cases --scenarios  # select types; add --yes only after approval
-node scripts/source-impact.mjs .apifox-agent            # add --record only after review
+node scripts/source-impact.mjs .apifox-agent            # partial: read tmp/source-focus.json; --record only after review
 node tests/benchmark.mjs                               # offline reading and synthetic impact benchmark
 node tests/cli-schema.mjs                              # local CLI validation of six payload schemas; remote operations are mocked
 ```

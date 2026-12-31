@@ -14,6 +14,7 @@ import path from 'node:path';
 import url from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { diffOpenApi } from '../scripts/openapi-diff.mjs';
+import { DRIFT_FIELDS, canonicalOperation, hashStable, normalizeOperationKey } from '../scripts/lib/drift.mjs';
 
 const __dirname = path.dirname(url.fileURLToPath(import.meta.url));
 const skillRoot = path.resolve(__dirname, '..');
@@ -484,7 +485,7 @@ try {
 
   // C. --force-drift 放行：标明放行类型并覆盖
   editSpec((s) => { s.paths['/orders'].post.summary = '创建订单 v5'; });
-  rd = run('sync-apifox.mjs', [firstWs, '--assume-changed', '--yes', '--force-drift', 'POST /orders'], mockEnv);
+  rd = run('sync-apifox.mjs', [firstWs, '--assume-changed', '--yes', '--force-drift', ' post   /orders '], mockEnv);
   check(rd.status === 0 && rd.out.includes('增量导入] 1/1'), '--force-drift 放行后写入 1/1');
   check(rd.out.includes('覆盖人工修改'), '报告标明放行类型=覆盖人工修改');
   const mockC = readJsonFile(firstMockState);
@@ -499,6 +500,21 @@ try {
   check(rd.status === 0 && rd.out.includes('增量导入] 0/1'), '中断重跑：全部判 already-written，跳过重复写入');
   check(readJsonFile(firstMockState).imports.length === beforeImportsD + 1, '没有重复导入（imports 只含崩溃前那一次）');
   check(rd.out.includes('云端快照已刷新'), '中断重跑后快照刷新到真实云端');
+  check(!rd.out.includes('no-op-suspected'), '真实中断不误报三方相等');
+  const beforeNoOp = readJsonFile(driftSpecFile);
+  editSpec(spec => {
+    spec.paths['/orders'].post['x-apifox-folder'] = '仅本地变化';
+    spec.paths['/orders/count'].get.summary = '临时正常变化';
+  });
+  rd = run('sync-apifox.mjs', [firstWs, '--plan-only'], mockEnv);
+  const noOpPlan = readJsonFile(path.join(firstWs, 'sync/change-plan.json'));
+  check(rd.out.includes('no-op-suspected') && noOpPlan.drift.aborts.length === 0
+    && noOpPlan.drift.classification.some(item => item.diagnostic === 'no-op-suspected' && item.state === 'already-written'),
+    '三方相等 + clean 不触发部分生效中止，保留诊断');
+  writeJsonFile(driftSpecFile, beforeNoOp);
+  const reordered = structuredClone(beforeNoOp);
+  reordered.paths['/orders'].post = Object.fromEntries(Object.entries(reordered.paths['/orders'].post).reverse());
+  check(!diffOpenApi(beforeNoOp, reordered).hasChanges, '仅对象键重排不进入 delta');
 
   // E. 阈值中止：3/4 drift（≥3 且 >30%）→ 警告 + 只写 clean
   check(await humanEdit('POST /orders', { description: '人工改 1' }), '人工修改 1/3');
@@ -543,9 +559,32 @@ try {
   rg = run('sync-apifox.mjs', [mixedWs, '--assume-changed', '--yes'], mixedEnv);
   check(rg.out.includes('上次导入可能部分生效') && rg.out.includes('==快照'), '混合态触发“部分生效”中止提示（含状态计数）');
   check(rg.status === 2 && !rg.out.includes('增量导入]'), '混合态下 --yes 不导入');
-  const risk = rg.out.match(/--confirm-risk=\w+/)?.[0];
-  rg = run('sync-apifox.mjs', [mixedWs, '--assume-changed', '--yes', risk], mixedEnv);
+  const mixedSync = (...args) => run('sync-apifox.mjs', [mixedWs, '--assume-changed', ...args], mixedEnv);
+  const oldRisk = rg.out.trim().split('\n').at(-1);
+  const risk = mixedSync('--plan-only').out.trim().split('\n').at(-1);
+  const mixedPlanFile = path.join(mixedWs, 'sync/change-plan.json');
+  const savedPlan = readJsonFile(mixedPlanFile);
+  const unsigned = structuredClone(savedPlan);
+  delete unsigned.drift.confirmation;
+  check(/^--confirm-risk=[a-f0-9]{8}$/.test(risk) && risk === `--confirm-risk=${hashStable(unsigned).slice(0, 8)}`
+    && fs.readFileSync(path.join(mixedWs, 'sync/change-plan.md'), 'utf8').trim().endsWith(risk), '确认参数来自本轮计划摘要，固定为预览和报告末行');
+  check(risk !== oldRisk && mixedSync('--yes', oldRisk).status !== 0, '重算同一计划废止旧值');
+  check(mixedSync('--yes', risk, '--force-drift', 'POST', '/orders').status !== 0, '改变放行范围必须重审');
+  writeJsonFile(mixedPlanFile, { ...savedPlan, projectId: 'changed' });
+  check(mixedSync('--yes', risk).status !== 0, '落盘计划被修改拒绝执行');
+  writeJsonFile(mixedPlanFile, savedPlan);
+  writeJsonFile(mixedSpecFile, { ...ms, info: { ...ms.info, title: 'changed' } });
+  check(mixedSync('--yes', risk).status !== 0, '非 operation 写入内容变化也需重新确认');
+  writeJsonFile(mixedSpecFile, ms);
+  const mixedCloud = readJsonFile(mixedState);
+  const editedCloud = structuredClone(mixedCloud);
+  editedCloud.endpoints['GET /orders/{id}'].doc.summary = '新云端变更';
+  writeJsonFile(mixedState, editedCloud);
+  check(mixedSync('--yes', risk).status !== 0 && readJsonFile(mixedState).imports.length === 2, '云端变化拒绝确认且所有无效确认均无导入');
+  writeJsonFile(mixedState, mixedCloud);
+  rg = mixedSync('--yes', risk);
   check(rg.status === 0 && rg.out.includes('增量导入] 1/2'), '逐次确认风险后只补写未生效的 1 个');
+  check(mixedSync('--yes', risk).status !== 0 && !readJsonFile(mixedPlanFile).drift.confirmation, '消费后的确认值不可重用');
 
   // H. --drift-check：全量审计，零写入
   check(await humanEdit('GET /orders/count', { description: '审计前人工改的' }), '构造一个真实漂移接口');
@@ -555,6 +594,10 @@ try {
   check(rd.status === 0 && rd.out.includes('已漂移') && rd.out.includes('仅云端存在'), '--drift-check 输出审计分区');
   check(rd.out.includes('GET /orders/count') && rd.out.includes('审计前人工改的'), '审计含漂移接口与字段级 diff');
   check(rd.out.includes('快照有而云端无'), '审计报告快照缺失分区（云端被人工删除）');
+  const snapshotAt = JSON.parse(stateBeforeH).cloudSnapshot.exportedAt;
+  const reportText = fs.readFileSync(path.join(firstWs, 'sync/drift-report.md'), 'utf8');
+  check([rd.out, reportText].every(text => /云端导出 \d{4}-\d\d-\d\dT\S+Z（模块 777/.test(text)
+    && text.includes(`sync/cloud-snapshot.openapi.json ${snapshotAt}`)), '终端和报告标明本轮导出时刻、模块和真实快照来源');
   check(readJsonFile(firstMockState).imports.length === importsBeforeH, '--drift-check 零导入');
   check(fs.readFileSync(path.join(firstWs, 'sync', 'sync-state.json'), 'utf8') === stateBeforeH, '--drift-check 不改状态');
 
@@ -581,7 +624,9 @@ try {
       && readJsonFile(path.join(delWs, 'spec/endpoint-map.json'))['GET /orders/stream'] === delMap['GET /orders/stream'],
       `${mode} 列表不删除、不覆盖已核实映射`);
   }
-  ri = run('sync-apifox.mjs', [delWs, '--assume-changed', '--yes', '--confirm-delete=GET /orders/stream'], delEnv);
+  ri = run('sync-apifox.mjs', [delWs, '--assume-changed', '--yes', '--confirm-delete=get /Orders/stream'], delEnv);
+  check(ri.status === 2 && readJsonFile(delState).endpoints['GET /orders/stream'], '路径大小写不同不能授权删除');
+  ri = run('sync-apifox.mjs', [delWs, '--assume-changed', '--yes', '--confirm-delete= get   /orders/stream '], delEnv);
   check(ri.out.includes('人工修改过仍被确认删除'), '被手改接口删除时留痕提示');
   check(!readJsonFile(delState).endpoints['GET /orders/stream'], '确认删除后云端移除');
   ds.paths['/orders'].post.summary = '拒绝旧快照';
@@ -721,6 +766,7 @@ try {
   const git = (...args) => spawnSync('git', args, { cwd: root, encoding: 'utf8' });
   const impact = (...args) => run('source-impact.mjs', [impactWs, ...args]);
   const impactReport = () => readJsonFile(path.join(impactWs, 'tmp/source-impact.json'));
+  const focus = () => readJsonFile(path.join(impactWs, 'tmp/source-focus.json'));
   const invFile = path.join(impactWs, 'analysis/inventory.json');
   const fieldFile = path.join(impactWs, 'analysis/field-analysis.json');
   const sourceInv = readJsonFile(invFile);
@@ -747,13 +793,18 @@ try {
   check(impact().out.includes('full') && impact('--record').status === 0 && impact().out.includes('hit 0/4'), '首次全量，显式记录后复用');
   editSource(address);
   check(impact().out.includes('partial 1/4') && impactReport().operations[0] === 'POST /orders', '未提交的嵌套模型变更命中下单');
+  const scoped = focus();
+  check(scoped.models.AddressDto && scoped.fields.some(field => field.operation === 'POST /orders')
+    && scoped.schemes.some(scheme => scheme.id === 'shop-jwt') && scoped.endpoints.length === 2
+    && scoped.endpoints.some(endpoint => endpoint.operationKey === 'POST /auth/register') && scoped.changed.includes(address),
+    '局部分析只含命中接口和鉴权签发依赖，带嵌套模型和实际证据');
   editSource('OrderMapper.xml');
   check(impact().out.includes('partial 2/4') && impactReport().operations.includes('GET /orders/{id}'), '共享业务依赖触发两条复核，检查不推进缓存');
   editSource(guard);
   check(impact().out.includes('partial 4/4'), '鉴权变更覆盖签发和保护接口');
   check(impact('--record').status === 0, '复核后重新记录');
   editSource('unmapped.txt');
-  check(impact().out.includes('full 4/4'), '已存在但未映射的文件修改回退全量');
+  check(impact().out.includes('full 4/4') && focus() === null, '已存在但未映射的文件修改回退全量并清除过期局部分析');
   editSource('unmapped.txt', 'original');
   editSource('NewRoute.java');
   check(impact().out.includes('full 4/4'), '未跟踪新文件回退全量');
@@ -792,6 +843,54 @@ try {
   const docs = [skill, ...[...refs.map(name => `references/${name}`), 'README.md', 'README.en.md']
     .map(name => fs.readFileSync(path.join(skillRoot, name), 'utf8'))].join('\n');
   check(!/(?:description-style|preflight|failure-triage|cli-schema-cheatsheet|apifox-cli-map)\.md|test-(?:scenario|case) (?:create|update)\b/.test(docs), '无失效引用或直接写入指令');
+
+  console.log('\n[16] drift 清单和往返回归');
+  const manifest = fs.readFileSync(path.join(refDir, 'incremental-sync.md'), 'utf8').split('## 字段清单')[1] || '';
+  const rows = [...manifest.matchAll(/^\| (\w+) \| ([^|]+) \|\r?$/gm)];
+  const sorted = values => [...values].sort().join(' ');
+  check(sorted(rows.map(row => row[1])) === sorted(Object.keys(DRIFT_FIELDS))
+    && rows.every(([, name, fields]) => sorted(fields.split(/\s+/)) === sorted(DRIFT_FIELDS[name])), '字段与剥离文档逐层等于 DRIFT_FIELDS');
+  const schemaFields = Object.fromEntries(DRIFT_FIELDS.schema.map(key => [key, 1]));
+  Object.assign(schemaFields, { type: 'object', description: 'schema', nullable: true, required: ['key'], properties: {}, enum: [1], allOf: [], oneOf: [], anyOf: [] });
+  const parameter = { name: 'id', in: 'query', deprecated: true, description: 'param', schema: schemaFields, example: 1 };
+  const content = { 'application/json': { schema: schemaFields, example: 1, examples: { ok: { value: 1 } }, description: 'media' } };
+  const complete = canonicalOperation({
+    operationId: 'a', tags: ['a'], parameters: [parameter], requestBody: { description: 'request', $ref: '#/test', content },
+    responses: { 200: { $ref: '#/test', headers: { test: {} }, content } },
+  });
+  const extracted = { operation: complete, parameter: complete.parameters[0], requestBody: complete.requestBody,
+    response: complete.responses[200], media: complete.requestBody.content['application/json'], schema: complete.parameters[0].schema };
+  check(Object.entries(extracted).every(([name, value]) => sorted(Object.keys(value)) === sorted(DRIFT_FIELDS[name])), '实际提取结果逐层覆盖清单');
+  const canonicalHash = operation => hashStable(canonicalOperation(operation));
+  const equal = (left, right) => canonicalHash(left) === canonicalHash(right);
+  const paramOp = example => ({ parameters: [{ name: 'id', in: 'query', example }] });
+  const other = { name: 'a', in: 'query' };
+  const stripped = {
+    'x-*': equal({ 'x-apifox-status': 'a', 'x-apifox-folder': 'b' }, {}),
+    'tags.order': equal({ tags: ['a', 'b'] }, { tags: ['b', 'a'] }),
+    'parameters.order': equal({ parameters: [other, parameter] }, { parameters: [parameter, other] }),
+    'nullable.noType': equal({ parameters: [{ ...other, schema: { nullable: true } }] }, { parameters: [{ ...other, schema: { type: 'null' } }] }),
+    'description.empty': equal({ description: '' }, {}),
+    'response.headers.empty': equal({ responses: { 200: { headers: {} } } }, { responses: { 200: {} } }),
+    'parameter.example.empty': equal(paramOp(''), paramOp(undefined)),
+    'parameter.example.string': equal(paramOp(1), paramOp('1')),
+  };
+  check(sorted(Object.keys(stripped)) === sorted(DRIFT_FIELDS.normalize) && Object.values(stripped).every(Boolean)
+    && !equal(paramOp(1), paramOp(2)) && !equal({ tags: ['a'] }, { tags: ['b'] }) && !equal({ description: 'text' }, {}),
+    '逐项验证规范化，真实示例、标签和描述变化仍可检出');
+  check(normalizeOperationKey('  post\t /Orders/ ') === 'POST /Orders/', '规范化不改变路径');
+  const roundtrip = inject => spawnSync(process.execPath, [path.join(__dirname, 'roundtrip.mjs')], {
+    encoding: 'utf8', env: { ...process.env, APIFOX_CLI: mockScript, MOCK_APIFOX_STATE: path.join(tmp, `rt-${inject}.json`),
+      MOCK_ROUNDTRIP_DIFF: inject, TMP: tmp, TEMP: tmp, TMPDIR: tmp },
+  });
+  const success = roundtrip('');
+  check(success.status === 0 && success.stdout.includes('roundtrip 全部通过'), '完整 mock 往返成功');
+  const failure = roundtrip('inject');
+  const diffFile = fs.readdirSync(tmp).find(name => name.endsWith('-first-diff.json'));
+  const evidence = diffFile && readJsonFile(path.join(tmp, diffFile));
+  check(failure.status === 1 && failure.stderr.includes('roundtrip-baseline.md') && evidence?.differences.length === 1
+    && evidence.differences[0].pointer === '/summary' && evidence.differences[0].key === 'POST /auth/register'
+    && !JSON.stringify(evidence).includes('sensitive-fixture-value'), '故意制造回归，首差异保留字段位置、不泄露值');
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });
 }
